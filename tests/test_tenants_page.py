@@ -29,9 +29,8 @@ def _status(notes, mid, status, inspection=None, **extra):
 
 def test_tenants_is_the_first_dashboard_tab(client):
     c, _ = client
-    for path in ("/", "/tenants"):
-        r = c.get(path)
-        assert r.status_code in (301, 302) and r.headers["Location"].endswith("/dashboard#/tenants")
+    r = c.get("/tenants")
+    assert r.status_code in (301, 302) and r.headers["Location"].endswith("/dashboard#/tenants")
     page = c.get("/dashboard").data
     assert b'const NAV = [["tenants", "Tenants"]' in page
     assert b"recipient_not_verified" in page and b"call-error" in page

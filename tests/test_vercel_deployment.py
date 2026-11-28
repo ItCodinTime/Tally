@@ -16,7 +16,7 @@ def test_vercel_config_routes_static_dashboard_and_backend_bridge():
     assert config["functions"]["api/proxy.js"]["maxDuration"] == 60
 
     rewrites = {route["source"]: route["destination"] for route in config["rewrites"]}
-    assert rewrites["/"] == "/dashboard.html"
+    assert rewrites["/"] == "/landing.html"
     assert rewrites["/dashboard"] == "/dashboard.html"
     assert rewrites["/meetings"] == "/meetings.html"
     assert rewrites["/r/:token"] == "/report.html"
@@ -52,18 +52,23 @@ def test_vercel_build_generates_deployable_site(tmp_path):
         "properties.html",
         "meetings.html",
         "welcome.html",
+        "landing.html",
         "report.html",
+        "favicon.ico",
         "health.json",
         "static/css/minimal.css",
         "static/js/runtime-config.js",
         "static/img/mechus-logo.png",
         "static/img/mechus-mark.png",
         "static/img/favicon.png",
+        "static/img/tally-logo.svg",
+        "static/img/halftone-rental-interior-bg.png",
     ):
         assert (output / relative_path).is_file(), relative_path
 
     runtime = (output / "static/js/runtime-config.js").read_text(encoding="utf-8")
     assert '"apiOrigin":"https://api.mechus.example"' in runtime
+    assert "window.TALLY_RUNTIME = window.MECHUS_RUNTIME" in runtime
     assert not (output / ".env").exists()
 
     dashboard = (output / "dashboard.html").read_text(encoding="utf-8")

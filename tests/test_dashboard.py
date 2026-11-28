@@ -71,10 +71,27 @@ def test_meeting_workspace_demo_query_is_preserved(client):
     assert r.headers["Location"].endswith("/dashboard?demo=1#/meetings")
 
 
-def test_root_redirects_to_dashboard(client):
+def test_root_serves_public_landing_page(client):
     r = client.get("/")
-    assert r.status_code in (301, 302)
-    assert r.headers["Location"].endswith("/tenants")
+    assert r.status_code == 200
+    assert b"Every turnover on the record" in r.data
+    assert b'id="accessForm"' in r.data
+
+
+def test_waitlist_signup_is_public_and_persisted(client, monkeypatch):
+    monkeypatch.setattr(api, "_API_KEY", "secret")
+    bad = client.post("/api/waitlist", json={"email": "not-an-email"})
+    assert bad.status_code == 400
+
+    good = client.post("/api/waitlist", json={"email": "Host@Example.com", "units": "3-5"})
+    assert good.status_code == 200
+    assert good.get_json()["success"] is True
+
+    entry = (api._notes_dir() + "/waitlist.jsonl")
+    with open(entry, encoding="utf-8") as fh:
+        saved = fh.read()
+    assert '"email": "host@example.com"' in saved
+    assert '"units": "3-5"' in saved
 
 
 def test_dashboard_public_but_api_still_protected(client, monkeypatch):

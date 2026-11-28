@@ -10,7 +10,7 @@
     }
   },
   "rewrites": [
-    { "source": "/", "destination": "/dashboard.html" },
+    { "source": "/", "destination": "/landing.html" },
     { "source": "/dashboard", "destination": "/dashboard.html" },
     { "source": "/tenants", "destination": "/dashboard.html" },
     { "source": "/properties", "destination": "/properties.html" },

@@ -37,11 +37,14 @@ await Promise.all([
   cp(path.join(sourceRoot, "properties.html"), path.join(outputRoot, "dashboard.html")),
   cp(path.join(sourceRoot, "properties.html"), path.join(outputRoot, "properties.html")),
   cp(path.join(sourceRoot, "welcome.html"), path.join(outputRoot, "welcome.html")),
+  cp(path.join(sourceRoot, "landing.html"), path.join(outputRoot, "landing.html")),
   cp(path.join(sourceRoot, "report.html"), path.join(outputRoot, "report.html")),
+  cp(path.join(sourceRoot, "favicon.ico"), path.join(outputRoot, "favicon.ico")),
 ]);
 
 const runtimeConfig =
-  `window.MECHUS_RUNTIME = Object.freeze(${JSON.stringify({ apiOrigin })});\n`;
+  `window.MECHUS_RUNTIME = Object.freeze(${JSON.stringify({ apiOrigin })});\n` +
+  `window.TALLY_RUNTIME = window.MECHUS_RUNTIME;\n`;
 await writeFile(
   path.join(outputRoot, "static", "js", "runtime-config.js"),
   runtimeConfig,

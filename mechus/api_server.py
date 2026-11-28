@@ -899,7 +899,7 @@ def _require_api_key():
     """If MECHUS_API_KEY is set, require it on all routes except /health and /ready."""
     if not _API_KEY:
         return None
-    if request.path in ("/health", "/ready", "/callback", "/", "/dashboard", "/meetings", "/welcome"):
+    if request.path in ("/health", "/ready", "/callback", "/", "/dashboard", "/meetings", "/welcome", "/api/waitlist", "/favicon.ico"):
         # The dashboard pages are public; they send the key on every API call.
         return None
     if request.path.startswith("/static/"):
@@ -2183,7 +2183,35 @@ _STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 @app.route("/", methods=["GET"])
 def index():
-    return redirect("/dashboard#/tenants")
+    """Public landing page. The landlord app lives at /dashboard."""
+    resp = send_from_directory(_STATIC_DIR, "landing.html")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/favicon.ico", methods=["GET"])
+def favicon():
+    return send_from_directory(_STATIC_DIR, "favicon.ico", mimetype="image/x-icon")
+
+
+_WAITLIST_LOCK = threading.Lock()
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,24}$")
+
+
+@app.route("/api/waitlist", methods=["POST"])
+def join_waitlist():
+    """Early-access sign-up from the landing page. Appends one JSON line per email."""
+    body = request.get_json(silent=True) or {}
+    email = str(body.get("email") or "").strip().lower()
+    units = str(body.get("units") or "").strip()[:20]
+    if not _EMAIL_RE.match(email):
+        return jsonify({"success": False, "error": "Enter a valid email address."}), 400
+    path = os.path.join(os.environ.get("MECHUS_NOTES_DIR") or "mechus_notes", "waitlist.jsonl")
+    with _WAITLIST_LOCK:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"email": email, "units": units, "at": time.time()}) + "\n")
+    return jsonify({"success": True})
 
 
 @app.route("/dashboard", methods=["GET"])
