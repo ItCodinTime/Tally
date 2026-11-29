@@ -1,96 +1,110 @@
-# 3rd @ Chert Track @ HackUTA
+# Tally — student housing inspections and turns
 
-## MongoDB Atlas & Data Architecture
+Tally guides residents through move-in and move-out walkthroughs, compares the
+same occupancy over time, and gives student housing teams evidence to review
+before assigning responsibility or creating turn work.
 
-MongoDB Atlas is the coordination and memory layer behind Mechus. It does more than store inspection results: it manages live-call baselines, report revisions, exactly-once event processing, and idempotent onboarding across concurrent application workers.
+## Current architecture
 
-Mechus uses four key data workflows:
+Tally is a transitional Python/Flask application. The production-facing API and
+the legacy Mechus meeting assistant still share one process.
 
-### 1. Live-Call Memory
+- `mechus/api_server.py` is the Flask entry point.
+- `mechus/estates/` contains units, residents, occupancies, uploaded inspection
+  processing, reports, Chert messaging, and the durable outbound outbox.
+- `mechus/inspection.py` runs live FaceTime inspection analysis. It can persist
+  live frames in MongoDB, with a local-file fallback.
+- `mechus/static/` contains the Tally landing page, dashboard, and public report.
+- `mechus/chert_worker.py` and the FaceTime/LiveKit modules run guided calls.
 
-Move-in inspection frames become the visual baseline used to evaluate move-out inspections in real time.
+The estates store is currently file-backed under `MECHUS_ESTATES_DIR`. It is a
+development and migration implementation, not the final horizontally scalable
+system of record. MongoDB is currently used only by the live-frame inspection
+store when `MONGODB_URI` is configured.
 
-- Move-in camera frames are stored as JPEGs alongside scene information and inspection findings.
-- During move-out, Mechus retrieves baseline frames matching the property unit and move-in inspection.
-- Baseline frames are sorted by time, with an indexed lookup on `(unit, mode, at)`.
-- Up to five representative frames are selected, prioritizing distinct rooms and previously identified damage.
-- Gemini Flash-Lite compares the live camera frame against the stored baseline.
-- Only newly identified damage is spoken aloud and saved as a finding.
+## Student housing domain
 
-This allows Mechus to focus on changes in property condition rather than repeatedly flagging existing imperfections.
+Schema version 2 introduces explicit residents and time-bound occupancies while
+keeping legacy property/tenant records readable:
 
-**Data design:** Compound indexes, time-ordered reads, and inline JPEG baseline storage.
+```text
+Organization
+  └── Property / community
+       └── Unit
+            ├── Resident
+            └── Occupancy (term, space, bed, dates, status)
+                 └── Inspection
+                      └── Finding + evidence + human responsibility review
+```
 
-### 2. Conflict-Safe Report Lifecycle
+Move-in and move-out baselines are scoped to `occupancy_id`. A unit with multiple
+current residents must identify the occupancy before creating either inspection.
+Live FaceTime calls use the occupancy ID as their storage key and only compare
+against the latest move-in walkthrough for that key.
 
-Inspection reports support concurrent updates from inspection stages, landlord reviews, and tenant responses without silently overwriting one another.
+AI findings begin with responsibility `undetermined`. Pre-existing damage and
+normal wear begin as `not_chargeable`. Assigning an individual resident, shared
+responsibility, or property responsibility is an explicit human review action.
 
-- When an inspection stage finishes or a landlord reviews a report, Mechus reads the current inspection and its revision token.
-- Before saving, the application checks whether the revision has changed.
-- Updates are only applied when the revision remains unchanged.
-- If another server has written first, the application retries against the latest revision.
-- Completed inspections are stored in the `inspections` collection.
-- Tenant report access uses a unique `share_token` index, allowing reports to be accessed through `/r/<token>`.
+## Data layout
 
-Reports retain their evidence and support tenant responses through the same inspection record.
+The current file repository stores:
 
-**Data design:** Compare-and-swap updates, revision tokens, and a unique index on `share_token`.
+```text
+properties/<property_id>.json
+residents/<resident_id>.json
+occupancies/<occupancy_id>.json
+inspections/<inspection_id>.json
+media/<inspection_id>/...
+frames/<inspection_id>/...
+evidence/<inspection_id>/...
+timeline/<property_id>.jsonl
+outbox/<outbox_id>.json
+```
 
-### 3. Exactly-Once iMessage Processing
+Original uploads are preserved. Derived frames and annotated evidence are stored
+separately. Public reports use unguessable share tokens and omit phone numbers.
 
-Mechus uses MongoDB Atlas to coordinate inbound webhooks and outbound iMessage delivery across application servers.
+## Reliability already implemented
 
-**Inbound events:**
-- Chert webhooks are deduplicated using `insert_id = event_id`.
-- Duplicate events are acknowledged and skipped.
-- If Atlas is unavailable, Mechus returns HTTP 503 so Chert can redeliver the event.
-- First-time events are recorded in `property_events`, using property IDs and sequence numbers (`_pid`, `_seq`).
+- Atomic JSON replacement for file-backed records
+- HMAC verification and replay-window checks for Chert webhooks
+- Persist-before-send outbox with idempotency keys and retry backoff
+- Human review states for AI findings
+- Move-in/move-out evidence pairing
+- Safe asset path validation
 
-**Outbound messages:**
-- Messages enter an `outbox` collection with pending and retrying states.
-- Workers process due messages, prioritizing the oldest first.
-- Each send uses an idempotency key to prevent duplicate delivery.
-- Successful sends are marked delivered.
-- Network errors and HTTP 5xx responses trigger exponential-style backoff, increasing from 3 seconds to 15 minutes.
+## Next production boundary
 
-**Data design:** Unique `_id` locks, 30-day TTL retention, and an index on `(status, created_at)`.
+The next architectural milestone is to replace the file repository and in-process
+jobs with:
 
-### 4. Idempotent Onboarding
+1. PostgreSQL for organizations, memberships, units, residents, occupancies,
+   inspections, findings, tasks, and audit events.
+2. Object storage plus signed uploads for original and derived media.
+3. A durable queue for inspection processing and inbound webhooks.
+4. Mandatory organization-scoped authentication and role-based authorization.
+5. Expiring/revocable resident report links and verified dispute submission.
 
-Mechus protects property creation from duplicate submissions, retries, and multiple servers processing the same request.
+The repository interfaces and API resources should remain stable while that
+migration happens.
 
-- Each onboarding submission includes an idempotency key.
-- An atomic claim records `insert_id = key`.
-- Repeated submissions with identical answers replay the original result.
-- Reusing a key with different answers returns HTTP 409, prompting a reload.
-- New requests create or retrieve a workspace using a unique email constraint.
-- The first property is created and the onboarding request is marked complete.
-- Failed operations release their claims to allow safe retries.
+## Running and testing
 
-**Data design:** Atomic claims, unique email constraints, and seven-day TTL retention for onboarding requests.
+Install the base requirements and optional call dependencies as needed:
 
-### Voice Interaction & ElevenLabs
+```bash
+python -m pip install -r requirements.txt
+python -m pip install -r requirements-chert.txt
+python -m pytest -q
+```
 
-Mechus uses ElevenLabs for natural-sounding voice generation, allowing the AI inspector to communicate with tenants during live FaceTime walkthroughs.
+Build the Vercel static bundle with:
 
-- **Text-to-Speech:** ElevenLabs converts AI-generated instructions and responses into spoken audio.
-- **LiveKit Audio:** Generated speech is published through Mechus's LiveKit audio track and delivered to the tenant during the call.
-- **Contextual Guidance:** Mechus generates spoken prompts based on camera analysis and the current inspection stage.
-- **Wake Word:** Ordinary assistant calls respond to the wake word "Mechus." During property inspections, Mechus focuses on camera analysis and spoken guidance rather than listening to the tenant.
+```bash
+node scripts/build-vercel.mjs
+```
 
-### Data Layer Guarantees
-
-| Mechanism | Purpose |
-|---|---|
-| Compound indexes | Efficient inspection and baseline lookups |
-| Revision tokens | Prevent conflicting report updates |
-| Unique indexes | Enforce deduplication and uniqueness |
-| Idempotency keys | Make retries safe |
-| Atomic claims | Coordinate concurrent workers |
-| TTL indexes | Automatically expire temporary records |
-| Outbox pattern | Reliably process outbound messages |
-| Local-file fallback | Preserve the same storage interface when MongoDB is unavailable |
-
-Every lookup is indexed, every write is conflict-checked, and temporary records have defined expiration policies.
-
-MongoDB Atlas provides the shared memory and coordination layer, while a local-file fallback maintains the same application interface.
+Configuration examples live in `.env.example`. Never expose the Flask API to the
+internet without `MECHUS_API_KEY`; replacing the shared key with user sessions and
+organization-scoped authorization is part of the production milestone above.

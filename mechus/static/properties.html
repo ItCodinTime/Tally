@@ -369,10 +369,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
 <body class="page-properties">
 <header class="hdr" id="top">
   <div class="hdr-row">
-    <a class="brand" href="#/overview" aria-label="Mechus Properties home">
-      <img class="brand-mark" src="/static/img/mechus-mark.png" alt="" width="24" height="24">
-      <span class="brand-text">Mechus</span>
-      <span class="brand-product">Property management</span>
+    <a class="brand" href="#/overview" aria-label="Tally student housing home">
+      <img class="brand-mark" src="/static/img/tally-avatar.svg" alt="" width="24" height="24">
+      <span class="brand-text">Tally</span>
+      <span class="brand-product">Student housing operations</span>
     </a>
     <span class="slash" aria-hidden="true">/</span>
     <div class="crumbs" id="crumbs"></div>
@@ -380,7 +380,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     <span class="demo-badge" id="demoBadge" hidden>demo data</span>
     <div class="row" id="topActions"></div>
     <label class="search" id="globalSearch"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input id="search" type="search" placeholder="Search properties…" autocomplete="off" aria-label="Search properties"><kbd>/</kbd></label>
-    <button class="btn btn-primary btn-sm" id="createBtn" type="button" aria-label="New property"><svg class="create-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span class="lbl">New property</span></button>
+    <button class="btn btn-primary btn-sm" id="createBtn" type="button" aria-label="New unit"><svg class="create-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span class="lbl">New unit</span></button>
     <a class="me" id="meBtn" href="#/settings" aria-label="Settings"></a>
   </div>
   <nav class="tabsbar" id="nav" aria-label="Sections"></nav>
@@ -389,21 +389,23 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
 
 <!-- New property -->
 <dialog id="dlgProperty"><form class="modal" id="propForm" method="dialog" autocomplete="off">
-  <div class="modal-head"><div class="grow"><h2 id="propTitle">New property</h2><p class="muted small" style="margin:4px 0 0">Phone numbers let Mechus text the landlord and tenant over iMessage.</p></div>
+    <div class="modal-head"><div class="grow"><h2 id="propTitle">New unit</h2><p class="muted small" style="margin:4px 0 0">Add the community and unit once, then assign one or more residents.</p></div>
     <button class="btn btn-ghost btn-icon" value="cancel" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
   <div class="modal-body stack">
     <div class="grid2">
-      <label class="field"><span>Name</span><input class="input" name="name" placeholder="Harbor Lofts 4B" required></label>
-      <label class="field"><span>Type</span><select class="input" name="kind"><option value="residential">Residential</option><option value="commercial">Commercial</option><option value="warehouse">Warehouse</option><option value="land">Land</option></select></label>
+      <label class="field"><span>Unit display name</span><input class="input" name="name" placeholder="The Nine · 4B" required></label>
+      <label class="field"><span>Type</span><select class="input" name="kind"><option value="student_housing">Student housing</option><option value="residential">Residential</option><option value="commercial">Commercial</option></select></label>
     </div>
-    <div class="grid2">
-      <label class="field"><span>Address</span><input class="input" name="address" placeholder="12 Ithaca St, Austin TX"></label>
+    <div class="grid3">
+      <label class="field"><span>Community</span><input class="input" name="community" placeholder="The Nine at Austin"></label>
+      <label class="field"><span>Building</span><input class="input" name="building" placeholder="Building A"></label>
       <label class="field"><span>Unit</span><input class="input" name="unit" placeholder="4B"></label>
     </div>
-    <div class="form-section">Landlord</div>
+    <label class="field"><span>Address</span><input class="input" name="address" placeholder="12 Ithaca St, Austin TX"></label>
+    <div class="form-section">Property manager</div>
     <div class="grid2"><label class="field"><span>Name</span><input class="input" name="landlord_name"></label>
       <label class="field"><span>Phone</span><input class="input" name="landlord_phone" placeholder="+15551234567" inputmode="tel"></label></div>
-    <div class="form-section">Tenant</div>
+    <div class="form-section">Initial resident</div>
     <div class="grid3"><label class="field"><span>Name</span><input class="input" name="tenant_name"></label>
       <label class="field"><span>Phone</span><input class="input" name="tenant_phone" placeholder="+15557654321" inputmode="tel"></label>
       <label class="field"><span>Language</span><select class="input" name="tenant_language"><option value="en">English</option><option value="es">Spanish</option><option value="fr">French</option><option value="pt">Portuguese</option><option value="zh">Chinese</option><option value="hi">Hindi</option><option value="ar">Arabic</option><option value="de">German</option></select></label></div>
@@ -616,7 +618,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
   };
 
   // ---------- chrome ----------
-  const NAV = [["tenants", "Tenants"], ["overview", "Overview"], ["properties", "Properties"], ["meetings", "Meetings"], ["inspections", "Inspections"], ["messages", "iMessage"], ["reports", "Reports"]];
+  const NAV = [["tenants", "Residents"], ["overview", "Overview"], ["properties", "Units"], ["meetings", "Meetings"], ["inspections", "Inspections"], ["messages", "iMessage"], ["reports", "Reports"]];
   function renderNav(active, counts = {}) {
     rc($("nav"), NAV.map(([key, label]) => el("a", { href: "#/" + key, class: active === key ? "on" : "", "aria-current": active === key ? "page" : null },
       label, counts[key] ? el("span", { class: "count", text: counts[key] }) : null)));
@@ -854,9 +856,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
   function openPropertyModal(existing) {
     const f = $("propForm");
     f.reset(); $("propErr").textContent = "";
-    $("propTitle").textContent = existing ? "Edit property" : "New property";
+    $("propTitle").textContent = existing ? "Edit unit" : "New unit";
     if (existing) {
-      f.name.value = existing.name || ""; f.kind.value = existing.kind || "residential"; f.address.value = existing.address || ""; f.unit.value = existing.unit || "";
+      f.name.value = existing.name || ""; f.kind.value = existing.kind || "student_housing"; f.address.value = existing.address || ""; f.community.value = existing.community || ""; f.building.value = existing.building || ""; f.unit.value = existing.unit || "";
       f.landlord_name.value = (existing.landlord || {}).name || ""; f.landlord_phone.value = (existing.landlord || {}).phone || "";
       f.tenant_name.value = (existing.tenant || {}).name || ""; f.tenant_phone.value = (existing.tenant || {}).phone || ""; f.tenant_language.value = (existing.tenant || {}).language || "en";
     }
@@ -869,7 +871,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     e.preventDefault();
     const f = e.target;
     const body = {
-      name: f.name.value.trim(), kind: f.kind.value, address: f.address.value.trim(), unit: f.unit.value.trim(),
+      name: f.name.value.trim(), kind: f.kind.value, address: f.address.value.trim(), community: f.community.value.trim(), building: f.building.value.trim(), unit: f.unit.value.trim(),
       landlord: { name: f.landlord_name.value.trim(), phone: f.landlord_phone.value.trim() },
       tenant: { name: f.tenant_name.value.trim(), phone: f.tenant_phone.value.trim(), language: f.tenant_language.value },
     };
@@ -969,6 +971,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     const dlg = $("dlgInspect");
     let insp = iid ? (await api(`/api/estates/inspections/${iid}`)).inspection : null;
     let chosen = kind || (insps.some((i) => i.kind === "move_in" && i.status === "ready") ? "move_out" : "move_in");
+    const activeOccupancies = (p.occupancies || []).filter((o) => ["active", "notice"].includes(o.status));
+    const residentById = Object.fromEntries((p.residents || []).map((r) => [r.id, r]));
+    let chosenOccupancy = (insp && insp.occupancy_id) || (activeOccupancies.length === 1 ? activeOccupancies[0].id : "");
     const queue = [];
     let poll = null;
     const close = () => { clearInterval(poll); dlg.close(); route(); };
@@ -981,12 +986,18 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
       $("inspSub").textContent = p.name;
       if (insp && (insp.status === "processing" || insp.status === "ready" || insp.status === "failed")) return renderProgress(body, foot);
       const media = insp ? insp.media : [];
+      const occupancyPicker = !insp && ["move_in", "move_out"].includes(chosen) && activeOccupancies.length ? el("label", { class: "field" },
+        el("span", { text: "Resident occupancy" }),
+        el("select", { class: "input", onchange: (e) => { chosenOccupancy = e.target.value; render(); } },
+          activeOccupancies.length > 1 ? el("option", { value: "", text: "Choose a resident…", selected: !chosenOccupancy }) : null,
+          activeOccupancies.map((o) => { const r = residentById[o.resident_id] || {}; return el("option", { value: o.id, selected: chosenOccupancy === o.id, text: [r.name || "Resident", o.bed_label, o.academic_term].filter(Boolean).join(" · ") }); }))) : null;
       rc(body, 
         insp ? null : el("div", null, el("div", { class: "form-section", text: "Type", style: { marginBottom: "8px" } }), el("div", { class: "kind-pick" },
-          [["move_in", "Move-in", "Baseline before the tenant arrives"], ["move_out", "Move-out", "Compared against move-in"], ["routine", "Routine", "Periodic condition check"], ["survey", "Survey", "Warehouse, lot or land"]]
+          [["move_in", "Move-in", "Baseline for this resident's occupancy"], ["move_out", "Move-out", "Compared against the same occupancy"], ["routine", "Routine", "Periodic condition check"], ["survey", "Survey", "Common area or site"]]
             .map(([k, label, sub]) => el("button", { type: "button", "aria-pressed": String(chosen === k), onclick: () => { chosen = k; render(); } }, el("b", { text: label }), el("span", { text: sub }))))),
+        occupancyPicker,
         chosen === "move_out" && !insp ? el("div", { class: "pair-hint", style: { margin: 0 } }, icon("link"),
-          el("span", { text: insps.some((i) => i.kind === "move_in" && i.status === "ready") ? "Will compare against the latest move-in report." : "No finished move-in report yet, so this becomes a condition inventory." })) : null,
+          el("span", { text: insps.some((i) => i.kind === "move_in" && i.status === "ready" && (!chosenOccupancy || i.occupancy_id === chosenOccupancy)) ? "Will compare against this resident's latest move-in report." : "No finished move-in report for this occupancy yet, so this becomes a condition inventory." })) : null,
         el("div", null, el("div", { class: "form-section", text: "Footage", style: { marginBottom: "8px" } }),
           dropZone(),
           el("div", { class: "files", id: "fileList" }, media.map((m) => fileRow(m.filename, m.kind, 1, m.id)), queue.map((q) => q.row))),
@@ -1020,7 +1031,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     async function addFiles(files) {
       if (!files.length) return;
       if (!insp) {
-        try { insp = (await api(`/api/estates/properties/${p.id}/inspections`, { method: "POST", body: { kind: chosen } })).inspection; }
+        if (["move_in", "move_out"].includes(chosen) && activeOccupancies.length > 1 && !chosenOccupancy) { toast("Choose the resident occupancy for this inspection.", "err"); return; }
+        try { insp = (await api(`/api/estates/properties/${p.id}/inspections`, { method: "POST", body: { kind: chosen, occupancy_id: chosenOccupancy } })).inspection; }
         catch (e) { toast(e.message, "err"); return; }
       }
       const items = files.map((f) => { const q = { file: f, done: false, error: "", row: fileRow(f.name, /video/.test(f.type) || /\.(mov|mp4|m4v)$/i.test(f.name) ? "video" : /audio/.test(f.type) ? "audio" : "image", 0) }; queue.push(q); return q; });
@@ -1341,19 +1353,24 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
           } }, "Delete property"))));
   }
 
-  // ---------- tenants ----------
+  // ---------- residents ----------
   async function viewTenants() {
-    crumbs(["Tenants"]);
+    crumbs(["Residents"]);
     const list = el("div");
     const note = el("p", { class: "meeting-message", "aria-live": "polite" });
     const name = el("input", { class: "input", placeholder: "Joey Tribbiani", autocomplete: "off", required: "" });
     const phone = el("input", { class: "input", placeholder: "+1 555 123 4567", autocomplete: "off", inputmode: "tel", required: "" });
-    const unit = el("input", { class: "input", placeholder: "Apt 4B", autocomplete: "off", required: "" });
-    const add = el("button", { class: "btn btn-primary", type: "submit" }, "Add tenant");
+    const unit = el("input", { class: "input", placeholder: "The Nine · 4B", autocomplete: "off", required: "", list: "residentUnits" });
+    const bed = el("input", { class: "input", placeholder: "Bed B", autocomplete: "off" });
+    const term = el("input", { class: "input", placeholder: "Fall 2027", autocomplete: "off" });
+    const unitChoices = el("datalist", { id: "residentUnits" }, S.props.map((p) => el("option", { value: p.name })));
+    const add = el("button", { class: "btn btn-primary", type: "submit" }, "Add resident");
     const form = el("form", { class: "tenant-add" },
-      el("label", { class: "field" }, el("span", { text: "Tenant name" }), name),
+      el("label", { class: "field" }, el("span", { text: "Resident name" }), name),
       el("label", { class: "field" }, el("span", { text: "Phone (FaceTime)" }), phone),
-      el("label", { class: "field" }, el("span", { text: "Unit" }), unit), add);
+      el("label", { class: "field" }, el("span", { text: "Existing or new unit" }), unit, unitChoices),
+      el("label", { class: "field" }, el("span", { text: "Bed / space" }), bed),
+      el("label", { class: "field" }, el("span", { text: "Academic term" }), term), add);
     const fail = (text) => { note.textContent = text; note.classList.add("call-error"); note.setAttribute("role", "alert"); };
     const clear = () => { note.textContent = ""; note.classList.remove("call-error"); };
 
@@ -1375,8 +1392,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
       btn.onclick = async () => {
         busy(btn, true, "Calling…"); clear();
         try {
-          const d = await api(`/api/estates/properties/${t.id}/facetime`, { method: "POST", body: { role: "tenant", video: true, inspect_mode: mode } });
-          toast(`Mechus is calling ${t.tenant.name || "the tenant"} on FaceTime.`);
+          const d = await api(`/api/estates/properties/${t.id}/facetime`, { method: "POST", body: { role: "tenant", video: true, inspect_mode: mode, occupancy_id: (t.occupancy || {}).id || "" } });
+          toast(`Tally is calling ${t.resident.name || "the resident"} on FaceTime.`);
           watchCall((d.call || {}).meeting_id, async (msg) => { fail(msg); await load(); });
           await load();
         } catch (e) { fail(callFailure(e.message) || e.message); toast(e.message, "err"); busy(btn, false); }
@@ -1392,8 +1409,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     };
     const tenantCard = (t) => el("section", { class: "card card-pad tenant-card" },
       el("div", { class: "row", style: { gap: "12px", alignItems: "flex-start" } },
-        el("div", { class: "grow" }, el("h2", { text: t.tenant.name || "Unnamed tenant" }),
-          el("div", { class: "small muted", text: [t.unit, t.tenant.phone || "no phone number"].filter(Boolean).join(" · ") })),
+        el("div", { class: "grow" }, el("h2", { text: t.resident.name || "Unnamed resident" }),
+          el("div", { class: "small muted", text: [t.unit, (t.occupancy || {}).bed_label, t.resident.phone || "no phone number"].filter(Boolean).join(" · ") })),
         el("a", { class: "btn btn-ghost btn-sm", href: `#/p/${t.id}/details`, text: "Details" })),
       el("div", { class: "tenant-checks" },
         checkBox(t, "move_out", "Move-out check", "Start move-out check")));
@@ -1401,22 +1418,28 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     let live = false;
     async function load() {
       let rows = [];
-      try { rows = (await api("/api/estates/tenants")).tenants || []; }
-      catch (e) { rc(list, el("div", { class: "card empty" }, el("span", { text: DEMO ? "Tenants aren't part of the demo. Open the dashboard without ?demo." : e.message }))); return; }
+      try { rows = (await api("/api/estates/residents")).residents || []; }
+      catch (e) { rc(list, el("div", { class: "card empty" }, el("span", { text: DEMO ? "Residents aren't part of the demo. Open the dashboard without ?demo." : e.message }))); return; }
       live = rows.some((t) => [t.move_in, t.move_out].some((c) => c && c.result === "in_progress"));
-      rc(list, rows.length ? rows.map(tenantCard) : el("div", { class: "card empty tenant-card" }, el("strong", { text: "No tenants yet" }), el("span", { text: "Add one above, then start their move-out check." })));
+      rc(list, rows.length ? rows.map(tenantCard) : el("div", { class: "card empty tenant-card" }, el("strong", { text: "No residents yet" }), el("span", { text: "Add one above, then start their move-out check." })));
     }
     form.onsubmit = async (event) => {
       event.preventDefault(); busy(add, true, "Adding…"); clear();
       try {
-        await api("/api/estates/properties", { method: "POST", body: { name: unit.value.trim(), tenant: { name: name.value.trim(), phone: phone.value.trim() } } });
-        form.reset(); toast("Tenant added"); await load();
+        const existing = S.props.find((p) => p.name.trim().toLowerCase() === unit.value.trim().toLowerCase());
+        const occupancy = { status: "active", bed_label: bed.value.trim(), academic_term: term.value.trim() };
+        if (existing) {
+          await api(`/api/estates/properties/${existing.id}/residents`, { method: "POST", body: { name: name.value.trim(), phone: phone.value.trim(), occupancy } });
+        } else {
+          await api("/api/estates/properties", { method: "POST", body: { name: unit.value.trim(), kind: "student_housing", tenant: { name: name.value.trim(), phone: phone.value.trim() }, occupancy } });
+        }
+        form.reset(); toast("Resident added"); await loadProps(); await load();
       } catch (e) { fail(e.message); }
       finally { busy(add, false); }
     };
     rc($("view"),
-      el("div", null, el("h1", { text: "Tenants" }),
-        el("p", { class: "muted", text: "Mechus calls the tenant on FaceTime and guides them through the unit, room by room." })),
+      el("div", null, el("h1", { text: "Residents" }),
+        el("p", { class: "muted", text: "Tally keeps each move-in baseline tied to the resident's occupancy, even when roommates share a unit." })),
       el("div", { class: "card card-pad", style: { marginTop: "16px" } }, form, note), list);
     await load();
     let n = 0;
@@ -1836,11 +1859,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     if (path === "/api/stop" && m === "POST") { if (DEMO_CALL) { DEMO_CALL.status = "stopped"; DEMO_CALL.active = false; } return { message: "Mechus left the meeting." }; }
     // Tenants + call reports for the hosted demo (no backend, nothing is dialed).
     const demoCheck = (result, findings, notShown) => ({ meeting_id: "demo-check", mode: "move_out", at: Date.now() / 1000 - 5400, call_status: "stopped", result, error: "", current: "Tour complete", rooms: [], not_shown: notShown, findings, report_url: "" });
-    if (path === "/api/estates/tenants") return { tenants: [
-      { id: "p_demo", unit: "Harbor Lofts 4B", address: "", tenant: { name: "Penelope Reyes", phone: "+15125550102" }, move_in: null, history: 1,
+    if (path === "/api/estates/residents") return { residents: [
+      { id: "p_demo", unit: "Harbor Lofts 4B", address: "", resident: { name: "Penelope Reyes", phone: "+15125550102" }, occupancy: { id: "o_demo_1", bed_label: "Bed A" }, move_in: null, history: 1,
         move_out: demoCheck("needs_review", [{ severity: "high", issue: "hole in the bedroom door", surface: "door" }, { severity: "medium", issue: "burn mark on the kitchen counter", surface: "counter" }], ["bathroom: tub or shower"]) },
-      { id: "p_demo2", unit: "Ithaca Court 2A", address: "", tenant: { name: "Joey Tribbiani", phone: "+15125550103" }, move_in: null, history: 1, move_out: demoCheck("passed", [], []) },
-      { id: "p_demo3", unit: "Ithaca Court 5C", address: "", tenant: { name: "Telemachus Odys", phone: "+15125550104" }, move_in: null, history: 0, move_out: null }] };
+      { id: "p_demo2", unit: "Ithaca Court 2A", address: "", resident: { name: "Joey Tribbiani", phone: "+15125550103" }, occupancy: { id: "o_demo_2", bed_label: "Bed B" }, move_in: null, history: 1, move_out: demoCheck("passed", [], []) },
+      { id: "p_demo3", unit: "Ithaca Court 5C", address: "", resident: { name: "Telemachus Odys", phone: "+15125550104" }, occupancy: { id: "o_demo_3", bed_label: "Bed A" }, move_in: null, history: 0, move_out: null }] };
     if (path === "/api/estates/checks") return { reports: [
       { meeting_id: "demo-1", mode: "move_out", at: Date.now() / 1000 - 5400, result: "needs_review", report_url: "#/reports", headline: "Penelope Reyes's move-out check at Harbor Lofts 4B needs your review: 2 issues found.", counts: { areas: 12, ok: 9, issues: 2, not_shown: 1, not_reached: 0 }, property: { id: "p_demo", name: "Harbor Lofts 4B" }, tenant: "Penelope Reyes", landlord_phone: "" },
       { meeting_id: "demo-2", mode: "move_out", at: Date.now() / 1000 - 90000, result: "passed", report_url: "#/reports", headline: "Joey Tribbiani passed the move-out check at Ithaca Court 2A.", counts: { areas: 12, ok: 12, issues: 0, not_shown: 0, not_reached: 0 }, property: { id: "p_demo2", name: "Ithaca Court 2A" }, tenant: "Joey Tribbiani", landlord_phone: "" }] };

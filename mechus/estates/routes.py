@@ -26,7 +26,7 @@ MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 
 # Paths that must work without the dashboard API key.
 PUBLIC_PREFIXES = ("/r/", "/api/estates/public/", "/webhooks/chert", "/checks/")
-PUBLIC_PATHS = ("/properties", "/tenants")
+PUBLIC_PATHS = ("/properties", "/tenants", "/residents")
 
 
 def _err(message: str, status: int, code: str = "") -> tuple[Response, int]:
@@ -77,7 +77,13 @@ def page_properties():
 
 @bp.get("/tenants")
 def page_tenants():
-    """Tenants live in the dashboard as its first tab."""
+    """Legacy URL for the resident roster."""
+    return redirect("/dashboard#/tenants")
+
+
+@bp.get("/residents")
+def page_residents():
+    """Residents live in the dashboard as its first tab."""
     return redirect("/dashboard#/tenants")
 
 
@@ -118,6 +124,7 @@ def _walkthrough_checks(pid: str) -> list[dict[str, Any]]:
             result = verdict
         checks.append({
             "meeting_id": mid, "mode": mode, "at": ev.get("ts"), "call_status": call, "result": result,
+            "occupancy_id": str(ev.get("occupancy_id") or ""),
             "error": str(status.get("worker_error") or status.get("error") or "") if call == "error" else "",
             "current": tour.get("current") or "", "rooms": tour.get("rooms") or [],
             "not_shown": tour.get("not_shown") or [],
@@ -226,23 +233,43 @@ def property_checks(pid: str):
     return {"checks": _walkthrough_checks(pid)}
 
 
-@bp.get("/api/estates/tenants")
-@api
-def list_tenants():
-    """One row per property: the tenant, and the latest move-in and move-out check."""
+def _resident_rows() -> list[dict[str, Any]]:
     rows = []
     for p in store.list_properties():
         if p.get("sample"):
             continue
+        p = store.ensure_property_domain(p["id"])
         checks = _walkthrough_checks(p["id"])
-        rows.append({
-            "id": p["id"], "unit": p.get("name") or "", "address": p.get("address") or "",
-            "tenant": p.get("tenant") or {},
-            "move_in": next((c for c in checks if c["mode"] == "move_in"), None),
-            "move_out": next((c for c in checks if c["mode"] == "move_out"), None),
-            "history": len(checks),
-        })
-    return {"tenants": rows}
+        occupancies = store.list_occupancies(p["id"], active_only=True)
+        if not occupancies:
+            occupancies = [None]
+        for occupancy in occupancies:
+            resident = store.get_resident(occupancy["resident_id"]) if occupancy else None
+            occupancy_checks = [c for c in checks if not occupancy or c.get("occupancy_id") in ("", occupancy["id"])]
+            rows.append({
+                "id": p["id"], "unit": p.get("name") or "", "address": p.get("address") or "",
+                "community": p.get("community") or "", "building": p.get("building") or "",
+                "tenant": resident or p.get("tenant") or {}, "resident": resident or p.get("tenant") or {},
+                "occupancy": occupancy,
+                "move_in": next((c for c in occupancy_checks if c["mode"] == "move_in"), None),
+                "move_out": next((c for c in occupancy_checks if c["mode"] == "move_out"), None),
+                "history": len(occupancy_checks),
+            })
+    return rows
+
+
+@bp.get("/api/estates/tenants")
+@api
+def list_tenants():
+    """One row per current occupancy, with a legacy tenant projection for the UI."""
+    return {"tenants": _resident_rows()}
+
+
+@bp.get("/api/estates/residents")
+@api
+def list_residents():
+    """Student-housing name for the legacy tenants endpoint."""
+    return {"residents": _resident_rows()}
 
 
 @bp.get("/r/<token>")
@@ -271,7 +298,7 @@ def status():
 
 
 def _inspection_card(i: dict[str, Any]) -> dict[str, Any]:
-    keys = ("id", "property_id", "kind", "label", "status", "stage", "progress", "compare_to", "totals", "created_at",
+    keys = ("id", "property_id", "occupancy_id", "scope", "kind", "label", "status", "stage", "progress", "compare_to", "totals", "created_at",
             "processed_at", "share_token", "error", "reviewed")
     card = {k: i.get(k) for k in keys}
     card["media_count"] = len(i.get("media") or [])
@@ -349,8 +376,9 @@ def overview():
         if ev.get("kind") in ("message", "direct") and ev.get("direction") == "in":
             messages.append(ev)
     for p in props:
-        for role, cls in (("tenant", "t"), ("landlord", "l")):
-            person = p.get(role) or {}
+        roster = [("resident", r) for r in store.list_residents(p["id"])]
+        roster.append(("property manager", p.get("landlord") or {}))
+        for role, person in roster:
             key = (person.get("name") or person.get("phone") or "").strip()
             if key and (key, role) not in seen:
                 seen.add((key, role))
@@ -386,8 +414,10 @@ def _validate_contacts(data: dict[str, Any]) -> None:
 def list_properties():
     out = []
     for p in store.list_properties():
+        p = store.ensure_property_domain(p["id"])
         insps = store.list_inspections(p["id"])
-        out.append({**p, "inspections": len(insps), "latest": _inspection_card(insps[0]) if insps else None})
+        out.append({**p, "residents": store.list_residents(p["id"]), "occupancies": store.list_occupancies(p["id"]),
+                    "inspections": len(insps), "latest": _inspection_card(insps[0]) if insps else None})
     return {"properties": out}
 
 
@@ -407,7 +437,9 @@ def get_property(pid: str):
     prop = store.get_property(pid)
     if prop is None:
         raise KeyError(pid)
-    return {"property": prop, "inspections": [_inspection_card(i) for i in store.list_inspections(pid)]}
+    prop = store.ensure_property_domain(pid)
+    return {"property": prop, "residents": store.list_residents(pid), "occupancies": store.list_occupancies(pid),
+            "inspections": [_inspection_card(i) for i in store.list_inspections(pid)]}
 
 
 @bp.patch("/api/estates/properties/<pid>")
@@ -427,6 +459,33 @@ def add_contractor(pid: str):
         raise ValueError("Contractor phone must be a full number like +15551234567")
     entry = {"name": str(data.get("name") or "Contractor").strip()[:80], "phone": phone, "trade": str(data.get("trade") or "")[:40]}
     return {"property": store.update_property(pid, lambda p: p.setdefault("contractors", []).append(entry))}
+
+
+@bp.post("/api/estates/properties/<pid>/residents")
+@api
+def add_resident(pid: str):
+    data = _body()
+    phone = str(data.get("phone") or "").strip()
+    if phone and not messaging.valid_handle(phone):
+        raise ValueError("Resident phone must be a full number like +15551234567 (or an Apple ID email)")
+    resident = store.create_resident(pid, data)
+    occupancy_data = data.get("occupancy") if isinstance(data.get("occupancy"), dict) else {}
+    occupancy = store.create_occupancy(pid, {**occupancy_data, "resident_id": resident["id"]})
+    return {"resident": resident, "occupancy": occupancy}
+
+
+@bp.get("/api/estates/properties/<pid>/occupancies")
+@api
+def property_occupancies(pid: str):
+    occupancies = store.list_occupancies(pid)
+    residents = {r["id"]: r for r in store.list_residents(pid)}
+    return {"occupancies": [{**o, "resident": residents.get(o["resident_id"], {})} for o in occupancies]}
+
+
+@bp.patch("/api/estates/occupancies/<oid>")
+@api
+def patch_occupancy(oid: str):
+    return {"occupancy": store.patch_occupancy(oid, _body())}
 
 
 @bp.get("/api/estates/properties/<pid>/timeline")
@@ -574,6 +633,20 @@ def review_finding(iid: str, fid: str):
             f["cost"] = {**f["cost"], "low": low, "high": high, "basis": "Edited by landlord", "chargeable": low > 0 or high > 0}
         if "note" in data:
             f["note"] = str(data["note"] or "")[:400]
+        if "responsibility" in data:
+            value = data["responsibility"] if isinstance(data["responsibility"], dict) else {}
+            scope = str(value.get("scope") or "undetermined")
+            if scope not in store.RESPONSIBILITY_SCOPES:
+                raise ValueError(f"responsibility scope must be one of {', '.join(store.RESPONSIBILITY_SCOPES)}")
+            resident_ids = [str(x) for x in value.get("resident_ids") or []]
+            valid_residents = {r["id"] for r in store.list_residents(i["property_id"])}
+            if any(rid not in valid_residents for rid in resident_ids):
+                raise ValueError("responsibility residents must belong to this property")
+            if scope == "resident" and len(resident_ids) != 1:
+                raise ValueError("resident responsibility requires exactly one resident")
+            if scope == "shared" and len(resident_ids) < 2:
+                raise ValueError("shared responsibility requires at least two residents")
+            f["responsibility"] = {"scope": scope, "resident_ids": resident_ids}
         i["totals"] = costs.totals(i["findings"])
         i["reviewed"] = i["totals"]["pending_review"] == 0
 
@@ -599,6 +672,10 @@ def _public_report(insp: dict[str, Any]) -> dict[str, Any]:
     out["media"] = [{k: m.get(k) for k in ("id", "kind", "filename", "sha256", "captured_at", "uploaded_at", "duration_s", "source")} for m in insp.get("media") or []]
     out["property"] = {"name": prop.get("name"), "address": prop.get("address"), "unit": prop.get("unit"), "kind": prop.get("kind"),
                        "landlord": (prop.get("landlord") or {}).get("name"), "tenant": (prop.get("tenant") or {}).get("name")}
+    occupancy = store.get_occupancy(str(insp.get("occupancy_id") or ""))
+    resident = store.get_resident(str((occupancy or {}).get("resident_id") or ""))
+    out["occupancy"] = ({k: occupancy.get(k) for k in ("id", "academic_term", "space_label", "bed_label", "start_date", "end_date")}
+                        | {"resident": (resident or {}).get("name")}) if occupancy else None
     base = store.get_inspection(insp["compare_to"]) if insp.get("compare_to") else None
     out["baseline"] = {"processed_at": base.get("processed_at"), "kind": base.get("kind")} if base else None
     return out
@@ -826,7 +903,8 @@ def facetime(pid: str):
 
     call = messaging.facetime(
         pid, str(d.get("role") or "tenant"), bool(d.get("video", True)),
-        inspect_mode=str(d.get("inspect_mode") or ""), start_call=_start_agent_call,
+        inspect_mode=str(d.get("inspect_mode") or ""), occupancy_id=str(d.get("occupancy_id") or ""),
+        start_call=_start_agent_call,
     )
     if call.get("inspect_mode") and call.get("meeting_id"):
         from mechus.estates import checks as check_reports

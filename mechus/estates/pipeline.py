@@ -210,6 +210,7 @@ def _run(iid: str) -> None:
             "type": d["type"], "description": d["description"], "severity": d["severity"], "confidence": d["confidence"],
             "after": {"inspection_id": iid, "frame_id": rframes[d["frame"]]["id"], "box": d["box"]} if rframes else None,
             "before": None, "reason": "Documented at move-in", "source": "ai",
+            "responsibility": {"scope": "not_chargeable", "resident_ids": []},
         } for d in res["defects"]]
 
     if insp["kind"] == "move_out" and baseline:
@@ -251,6 +252,12 @@ def _run(iid: str) -> None:
                     "before": {"inspection_id": baseline["id"], "frame_id": before[f["before_frame"]]["id"], "box": f["before_box"]}
                     if f["before_frame"] is not None and before else None,
                     "reason": f["reason"], "source": "ai",
+                    # Financial responsibility is a human decision, especially for
+                    # shared student-housing spaces. Vision never assigns a resident.
+                    "responsibility": {
+                        "scope": "not_chargeable" if f["category"] in ("pre_existing", "wear_and_tear", "resolved") else "undetermined",
+                        "resident_ids": [],
+                    },
                 })
             return out
 

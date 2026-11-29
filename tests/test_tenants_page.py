@@ -32,7 +32,7 @@ def test_tenants_is_the_first_dashboard_tab(client):
     r = c.get("/tenants")
     assert r.status_code in (301, 302) and r.headers["Location"].endswith("/dashboard#/tenants")
     page = c.get("/dashboard").data
-    assert b'const NAV = [["tenants", "Tenants"]' in page
+    assert b'const NAV = [["tenants", "Residents"]' in page
     assert b"recipient_not_verified" in page and b"call-error" in page
 
 

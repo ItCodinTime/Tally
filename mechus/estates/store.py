@@ -3,6 +3,8 @@
 Layout under ``MECHUS_ESTATES_DIR`` (default ``$MECHUS_NOTES_DIR/estates``)::
 
     properties/<pid>.json
+    residents/<rid>.json
+    occupancies/<oid>.json
     inspections/<iid>.json
     media/<iid>/<mid><ext>          originals (never modified)
     frames/<iid>/<fid>.jpg          keyframes / normalized photos
@@ -28,12 +30,17 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-PROPERTY_KINDS = ("residential", "commercial", "warehouse", "land")
+SCHEMA_VERSION = 2
+DEFAULT_ORGANIZATION_ID = "org_default"
+
+PROPERTY_KINDS = ("student_housing", "residential", "commercial", "warehouse", "land")
 INSPECTION_KINDS = ("move_in", "move_out", "routine", "job", "survey")
 CATEGORIES = ("defect", "new_damage", "pre_existing", "wear_and_tear", "cleaning", "missing", "resolved")
 CHARGEABLE = ("new_damage", "cleaning", "missing")
 SEVERITIES = ("minor", "moderate", "major")
 REVIEW_STATES = ("pending", "confirmed", "dismissed")
+OCCUPANCY_STATUSES = ("future", "active", "notice", "ended")
+RESPONSIBILITY_SCOPES = ("undetermined", "resident", "shared", "property", "not_chargeable")
 
 STAGES = (
     ("ingest", "Reading your footage"),
@@ -47,6 +54,7 @@ STAGES = (
 
 _lock = threading.RLock()
 _ID_RE = re.compile(r"^[a-z]_[A-Za-z0-9_-]{6,40}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def base_dir() -> Path:
@@ -110,21 +118,35 @@ def _clean_contact(value: Any) -> dict[str, str]:
     return {"name": str(value.get("name") or "").strip()[:80], "phone": phone, "language": lang}
 
 
+def _clean_date(value: Any, field: str) -> str:
+    date = str(value or "").strip()
+    if date and not _DATE_RE.fullmatch(date):
+        raise ValueError(f"{field} must use YYYY-MM-DD")
+    return date
+
+
 def create_property(data: dict[str, Any]) -> dict[str, Any]:
     name = str(data.get("name") or "").strip()[:120]
     if not name:
         raise ValueError("Property name is required")
-    kind = str(data.get("kind") or "residential")
+    kind = str(data.get("kind") or "student_housing")
     if kind not in PROPERTY_KINDS:
         raise ValueError(f"kind must be one of {', '.join(PROPERTY_KINDS)}")
     prop = {
+        "schema_version": SCHEMA_VERSION,
         "id": new_id("p"),
+        "organization_id": str(data.get("organization_id") or DEFAULT_ORGANIZATION_ID).strip()[:80],
         "name": name,
         "address": str(data.get("address") or "").strip()[:200],
         "kind": kind,
+        "community": str(data.get("community") or "").strip()[:120],
+        "building": str(data.get("building") or "").strip()[:80],
+        "floor": str(data.get("floor") or "").strip()[:40],
         "unit": str(data.get("unit") or "").strip()[:40],
         "landlord": _clean_contact(data.get("landlord")),
         "tenant": _clean_contact(data.get("tenant")),
+        "resident_ids": [],
+        "occupancy_ids": [],
         "contractors": [],
         "chat_id": "",
         "created_at": now(),
@@ -132,6 +154,13 @@ def create_property(data: dict[str, Any]) -> dict[str, Any]:
     }
     with _lock:
         _atomic_write_json(base_dir() / "properties" / f"{prop['id']}.json", prop)
+    # Keep the legacy tenant input working while making resident + occupancy the
+    # canonical relationship for all new student-housing records.
+    prop = ensure_property_domain(prop["id"])
+    occupancy_data = data.get("occupancy") if isinstance(data.get("occupancy"), dict) else {}
+    occupancy = current_occupancy(prop["id"])
+    if occupancy and occupancy_data:
+        patch_occupancy(occupancy["id"], occupancy_data)
     return prop
 
 
@@ -164,13 +193,191 @@ def update_property(pid: str, fn: Callable[[dict[str, Any]], None]) -> dict[str,
 
 def patch_property(pid: str, data: dict[str, Any]) -> dict[str, Any]:
     def apply(p: dict[str, Any]) -> None:
-        for key in ("name", "address", "unit"):
+        for key in ("name", "address", "community", "building", "floor", "unit"):
             if key in data:
                 p[key] = str(data[key] or "").strip()[:200]
         for key in ("landlord", "tenant"):
             if key in data:
                 p[key] = _clean_contact(data[key])
-    return update_property(pid, apply)
+    prop = update_property(pid, apply)
+    if "tenant" in data:
+        active = list_occupancies(pid, active_only=True)
+        occupancy = active[0] if len(active) == 1 else None
+        resident = get_resident(str((occupancy or {}).get("resident_id") or ""))
+        if resident is not None:
+            contact = _clean_contact(data["tenant"])
+            resident.update(contact, updated_at=now())
+            _atomic_write_json(_resident_path(resident["id"]), resident)
+        elif (prop.get("tenant") or {}).get("name") or (prop.get("tenant") or {}).get("phone"):
+            ensure_property_domain(pid)
+    return get_property(pid) or prop
+
+
+# ---------------------------------------------------------------------------
+# Residents + time-bound occupancy
+# ---------------------------------------------------------------------------
+
+def _resident_path(rid: str) -> Path:
+    return base_dir() / "residents" / f"{rid}.json"
+
+
+def _occupancy_path(oid: str) -> Path:
+    return base_dir() / "occupancies" / f"{oid}.json"
+
+
+def create_resident(pid: str, data: dict[str, Any]) -> dict[str, Any]:
+    prop = get_property(pid)
+    if prop is None:
+        raise KeyError(pid)
+    contact = _clean_contact(data)
+    if not contact["name"] and not contact["phone"]:
+        raise ValueError("Resident name or phone is required")
+    resident = {
+        "schema_version": SCHEMA_VERSION,
+        "id": new_id("n"),
+        "organization_id": prop.get("organization_id") or DEFAULT_ORGANIZATION_ID,
+        "property_id": pid,
+        **contact,
+        "email": str(data.get("email") or "").strip().lower()[:190],
+        "student_id": str(data.get("student_id") or "").strip()[:80],
+        "created_at": now(),
+        "updated_at": now(),
+    }
+    with _lock:
+        _atomic_write_json(_resident_path(resident["id"]), resident)
+        update_property(pid, lambda p: p.setdefault("resident_ids", []).append(resident["id"]))
+    return resident
+
+
+def get_resident(rid: str) -> dict[str, Any] | None:
+    if not valid_id(rid, "n"):
+        return None
+    value = _read_json(_resident_path(rid))
+    return value if isinstance(value, dict) else None
+
+
+def list_residents(pid: str) -> list[dict[str, Any]]:
+    prop = get_property(pid)
+    if prop is None:
+        raise KeyError(pid)
+    out = []
+    for path in (base_dir() / "residents").glob("n_*.json"):
+        value = _read_json(path)
+        if isinstance(value, dict) and value.get("property_id") == pid:
+            out.append(value)
+    return sorted(out, key=lambda r: r.get("created_at", 0), reverse=True)
+
+
+def create_occupancy(pid: str, data: dict[str, Any]) -> dict[str, Any]:
+    prop = get_property(pid)
+    if prop is None:
+        raise KeyError(pid)
+    rid = str(data.get("resident_id") or "")
+    resident = get_resident(rid)
+    if resident is None or resident.get("property_id") != pid:
+        raise ValueError("resident_id must belong to this property")
+    status = str(data.get("status") or "active")
+    if status not in OCCUPANCY_STATUSES:
+        raise ValueError(f"status must be one of {', '.join(OCCUPANCY_STATUSES)}")
+    start_date = _clean_date(data.get("start_date"), "start_date")
+    end_date = _clean_date(data.get("end_date"), "end_date")
+    if start_date and end_date and end_date < start_date:
+        raise ValueError("end_date cannot be before start_date")
+    occupancy = {
+        "schema_version": SCHEMA_VERSION,
+        "id": new_id("o"),
+        "organization_id": prop.get("organization_id") or DEFAULT_ORGANIZATION_ID,
+        "property_id": pid,
+        "resident_id": rid,
+        "academic_term": str(data.get("academic_term") or "").strip()[:80],
+        "space_label": str(data.get("space_label") or "").strip()[:80],
+        "bed_label": str(data.get("bed_label") or "").strip()[:80],
+        "start_date": start_date,
+        "end_date": end_date,
+        "status": status,
+        "created_at": now(),
+        "updated_at": now(),
+    }
+    with _lock:
+        _atomic_write_json(_occupancy_path(occupancy["id"]), occupancy)
+        update_property(pid, lambda p: p.setdefault("occupancy_ids", []).append(occupancy["id"]))
+    return occupancy
+
+
+def get_occupancy(oid: str) -> dict[str, Any] | None:
+    if not valid_id(oid, "o"):
+        return None
+    value = _read_json(_occupancy_path(oid))
+    return value if isinstance(value, dict) else None
+
+
+def patch_occupancy(oid: str, data: dict[str, Any]) -> dict[str, Any]:
+    with _lock:
+        occupancy = get_occupancy(oid)
+        if occupancy is None:
+            raise KeyError(oid)
+        if "status" in data:
+            status = str(data.get("status") or "")
+            if status not in OCCUPANCY_STATUSES:
+                raise ValueError(f"status must be one of {', '.join(OCCUPANCY_STATUSES)}")
+            occupancy["status"] = status
+        for key in ("start_date", "end_date"):
+            if key in data:
+                occupancy[key] = _clean_date(data.get(key), key)
+        if occupancy.get("start_date") and occupancy.get("end_date") and occupancy["end_date"] < occupancy["start_date"]:
+            raise ValueError("end_date cannot be before start_date")
+        for key in ("academic_term", "space_label", "bed_label"):
+            if key in data:
+                occupancy[key] = str(data.get(key) or "").strip()[:80]
+        occupancy["updated_at"] = now()
+        _atomic_write_json(_occupancy_path(oid), occupancy)
+        return occupancy
+
+
+def list_occupancies(pid: str, *, active_only: bool = False) -> list[dict[str, Any]]:
+    if get_property(pid) is None:
+        raise KeyError(pid)
+    out = []
+    for path in (base_dir() / "occupancies").glob("o_*.json"):
+        value = _read_json(path)
+        if not isinstance(value, dict) or value.get("property_id") != pid:
+            continue
+        if active_only and value.get("status") not in ("active", "notice"):
+            continue
+        out.append(value)
+    return sorted(out, key=lambda o: (o.get("start_date") or "", o.get("created_at", 0)), reverse=True)
+
+
+def current_occupancy(pid: str) -> dict[str, Any] | None:
+    rows = list_occupancies(pid, active_only=True)
+    return rows[0] if rows else None
+
+
+def ensure_property_domain(pid: str) -> dict[str, Any]:
+    """Backfill a legacy embedded tenant into canonical resident/occupancy records."""
+    with _lock:
+        prop = get_property(pid)
+        if prop is None:
+            raise KeyError(pid)
+        changed = False
+        if prop.get("schema_version") != SCHEMA_VERSION:
+            prop["schema_version"] = SCHEMA_VERSION
+            changed = True
+        if not prop.get("organization_id"):
+            prop["organization_id"] = DEFAULT_ORGANIZATION_ID
+            changed = True
+        for key in ("resident_ids", "occupancy_ids"):
+            if not isinstance(prop.get(key), list):
+                prop[key] = []
+                changed = True
+        if changed:
+            _atomic_write_json(base_dir() / "properties" / f"{pid}.json", prop)
+
+        tenant = prop.get("tenant") if isinstance(prop.get("tenant"), dict) else {}
+        if (tenant.get("name") or tenant.get("phone")) and not list_residents(pid):
+            resident = create_resident(pid, tenant)
+            create_occupancy(pid, {"resident_id": resident["id"], "status": "active"})
+        return get_property(pid) or prop
 
 
 # ---------------------------------------------------------------------------
@@ -185,21 +392,47 @@ def create_inspection(pid: str, data: dict[str, Any]) -> dict[str, Any]:
     prop = get_property(pid)
     if prop is None:
         raise KeyError(pid)
+    occupancy_id = str(data.get("occupancy_id") or "")
+    if not occupancy_id:
+        active = list_occupancies(pid, active_only=True)
+        if len(active) > 1 and str(data.get("kind") or "move_in") in ("move_in", "move_out"):
+            raise ValueError("occupancy_id is required when a unit has multiple current residents")
+        occupancy_id = str((active[0] if active else {}).get("id") or "")
+    elif (get_occupancy(occupancy_id) or {}).get("property_id") != pid:
+        raise ValueError("occupancy_id must belong to this property")
     kind = str(data.get("kind") or "move_in")
     if kind not in INSPECTION_KINDS:
         raise ValueError(f"kind must be one of {', '.join(INSPECTION_KINDS)}")
     compare_to = str(data.get("compare_to") or "")
     if kind == "move_out" and not compare_to:
-        # Default baseline: the latest ready move-in for this property.
-        previous = [i for i in list_inspections(pid) if i["kind"] == "move_in" and i["status"] == "ready"]
+        # Default baseline: the latest ready move-in for this exact occupancy.
+        # Legacy properties without occupancy records retain the old property-level behavior.
+        previous = [
+            i for i in list_inspections(pid)
+            if i["kind"] == "move_in" and i["status"] == "ready"
+            and (not occupancy_id or i.get("occupancy_id") == occupancy_id)
+        ]
         compare_to = previous[0]["id"] if previous else ""
     if compare_to:
         base = get_inspection(compare_to)
         if base is None or base.get("property_id") != pid:
             raise ValueError("compare_to must be an inspection of the same property")
+        if occupancy_id and base.get("occupancy_id") and base.get("occupancy_id") != occupancy_id:
+            raise ValueError("compare_to must belong to the same occupancy")
     insp = {
+        "schema_version": SCHEMA_VERSION,
         "id": new_id("i"),
+        "organization_id": prop.get("organization_id") or DEFAULT_ORGANIZATION_ID,
         "property_id": pid,
+        "occupancy_id": occupancy_id,
+        "scope": {
+            "space_label": str((data.get("scope") or {}).get("space_label") or "")[:80]
+            if isinstance(data.get("scope"), dict) else "",
+            "bed_label": str((data.get("scope") or {}).get("bed_label") or "")[:80]
+            if isinstance(data.get("scope"), dict) else "",
+            "shared": bool((data.get("scope") or {}).get("shared"))
+            if isinstance(data.get("scope"), dict) else False,
+        },
         "kind": kind,
         "label": str(data.get("label") or "").strip()[:80],
         "status": "draft",
@@ -367,7 +600,8 @@ def property_for_handle(handle: str) -> str:
     if not handle:
         return ""
     for prop in list_properties():
-        people = [prop.get("landlord") or {}, prop.get("tenant") or {}, *(prop.get("contractors") or [])]
+        people = [prop.get("landlord") or {}, prop.get("tenant") or {}, *(prop.get("contractors") or []),
+                  *list_residents(prop["id"])]
         if any(_same_handle(p.get("phone", ""), handle) for p in people if isinstance(p, dict)):
             return prop["id"]
     return ""
@@ -385,6 +619,9 @@ def role_for_handle(prop: dict[str, Any], handle: str) -> str:
         return "landlord"
     if _same_handle((prop.get("tenant") or {}).get("phone", ""), handle):
         return "tenant"
+    for resident in list_residents(prop["id"]):
+        if _same_handle(resident.get("phone", ""), handle):
+            return "tenant"  # Keep the Chert classifier's stable external role name.
     for c in prop.get("contractors") or []:
         if isinstance(c, dict) and _same_handle(c.get("phone", ""), handle):
             return "contractor"
@@ -425,6 +662,10 @@ def delete_property(pid: str) -> None:
     for insp in list_inspections(pid):
         delete_inspection(insp["id"])
     with _lock:
+        for occupancy in list_occupancies(pid):
+            _occupancy_path(occupancy["id"]).unlink(missing_ok=True)
+        for resident in list_residents(pid):
+            _resident_path(resident["id"]).unlink(missing_ok=True)
         (base_dir() / "timeline" / f"{pid}.jsonl").unlink(missing_ok=True)
         shutil.rmtree(base_dir() / "inbox" / pid, ignore_errors=True)
         chats = _read_json(_chats_path()) or {}

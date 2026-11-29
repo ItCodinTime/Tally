@@ -561,6 +561,22 @@ def pick_baseline(records: list[dict[str, Any]], limit: int = 5) -> list[dict[st
     return picked
 
 
+def latest_baseline_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return records from the most recent move-in walkthrough only.
+
+    A unit or bed can have many residents over time. Mixing every historical
+    move-in into one baseline can attribute an older resident's condition to the
+    current occupancy. The capture meeting is the immutable baseline boundary.
+    """
+    if not records:
+        return []
+    with_meeting = [r for r in records if r.get("meeting_id")]
+    if not with_meeting:
+        return records
+    latest = max(with_meeting, key=lambda r: float(r.get("at") or 0)).get("meeting_id")
+    return [r for r in records if r.get("meeting_id") == latest]
+
+
 # ── the loop ────────────────────────────────────────────────────────────────
 
 
@@ -808,7 +824,7 @@ class Inspector:
         self._baseline: list[dict[str, Any]] = []
         if mode == "move_out":
             try:
-                self._baseline = pick_baseline(store.load_baseline(unit))
+                self._baseline = pick_baseline(latest_baseline_records(store.load_baseline(unit)))
             except Exception as exc:  # noqa: BLE001
                 log.warning("Inspection: could not load move-in record: %s", exc)
             log.info("Inspection: move-out for unit %r compares against %d move-in frame(s)", unit, len(self._baseline))

@@ -13,6 +13,7 @@
     { "source": "/", "destination": "/landing.html" },
     { "source": "/dashboard", "destination": "/dashboard.html" },
     { "source": "/tenants", "destination": "/dashboard.html" },
+    { "source": "/residents", "destination": "/dashboard.html" },
     { "source": "/properties", "destination": "/properties.html" },
     { "source": "/meetings", "destination": "/meetings.html" },
     { "source": "/welcome", "destination": "/welcome.html" },
@@ -26,7 +27,7 @@
   ],
   "headers": [
     {
-      "source": "/:page(dashboard|properties|meetings|welcome|tenants)",
+      "source": "/:page(dashboard|properties|meetings|welcome|tenants|residents)",
       "headers": [{ "key": "Cache-Control", "value": "no-store" }]
     },
     {

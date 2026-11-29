@@ -239,6 +239,7 @@ def _require_group(prop: dict[str, Any]) -> str:
 
 def _people(prop: dict[str, Any]) -> list[str]:
     phones = [(prop.get("landlord") or {}).get("phone"), (prop.get("tenant") or {}).get("phone")]
+    phones += [r.get("phone") for r in store.list_residents(prop["id"])]
     phones += [c.get("phone") for c in prop.get("contractors") or [] if isinstance(c, dict)]
     seen, out = set(), []
     for p in phones:
@@ -388,6 +389,7 @@ def facetime(
     video: bool = True,
     *,
     inspect_mode: str = "",
+    occupancy_id: str = "",
     start_call: Any = None,
 ) -> dict[str, Any]:
     """FaceTime the landlord or tenant with the live agent on the line.
@@ -407,7 +409,17 @@ def facetime(
     if mode not in INSPECT_MODES:
         raise ValueError("inspect_mode must be move_in or move_out")
     prop = store.get_property(pid) or {}
-    phone = _phone_for(prop, role)
+    if occupancy_id and (store.get_occupancy(occupancy_id) or {}).get("property_id") != pid:
+        raise ValueError("occupancy_id must belong to this property")
+    phone = ""
+    if role == "tenant" and occupancy_id:
+        occupancy = store.get_occupancy(occupancy_id) or {}
+        resident = store.get_resident(str(occupancy.get("resident_id") or "")) or {}
+        phone = str(resident.get("phone") or "")
+        if not phone:
+            raise ValueError("Add the resident's phone number first")
+    else:
+        phone = _phone_for(prop, role)
     missing = ft.missing_config()
     if missing:
         raise RuntimeError("FaceTime is not configured: set " + ", ".join(missing))
@@ -420,12 +432,13 @@ def facetime(
         return {"call_id": res["call_id"], "room": res["room"]}
     res = start_call({
         "destination": phone, "join_backend": "facetime_chert", "user_id": f"property-{pid}",
-        "video": bool(video or mode), "inspect_mode": mode, "inspect_unit": pid if mode else "",
+        "video": bool(video or mode), "inspect_mode": mode, "inspect_unit": (occupancy_id or pid) if mode else "",
     })
     meeting_id = str(res.get("meeting_id") or "")
     store.append_event(pid, {"kind": "facetime", "direction": "out", "actor": ASSISTANT_NAME, "text": text,
-                             "meeting_id": meeting_id, "inspect_mode": mode})
-    return {"meeting_id": meeting_id, "inspect_mode": mode, "status_url": f"/api/status?meeting_id={meeting_id}"}
+                             "meeting_id": meeting_id, "inspect_mode": mode, "occupancy_id": occupancy_id})
+    return {"meeting_id": meeting_id, "inspect_mode": mode, "occupancy_id": occupancy_id,
+            "status_url": f"/api/status?meeting_id={meeting_id}"}
 
 
 _E164 = re.compile(r"^\+?\d{8,15}$")
