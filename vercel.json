@@ -19,6 +19,7 @@
     { "source": "/welcome", "destination": "/welcome.html" },
     { "source": "/health", "destination": "/health.json" },
     { "source": "/r/:token", "destination": "/report.html" },
+    { "source": "/walkthrough/:path*", "destination": "/api/proxy?path=/walkthrough/:path*" },
     { "source": "/api/:path*", "destination": "/api/proxy?path=/api/:path*" },
     { "source": "/checks/:path*", "destination": "/api/proxy?path=/checks/:path*" },
     { "source": "/callback", "destination": "/api/proxy?path=/callback" },

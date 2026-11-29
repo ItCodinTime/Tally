@@ -24,8 +24,8 @@ function forwardedPath(request) {
   const value = request.query && request.query.path;
   const raw = Array.isArray(value) ? value.join("/") : String(value || "");
   const path = raw.startsWith("/") ? raw : `/${raw}`;
-  // "checks" = the landlord's walkthrough reports and their photos (rendered by the backend).
-  if (!/^\/(?:api|callback|ready|share|checks)(?:\/|$)/.test(path)) {
+  // "checks" = landlord reports; "walkthrough" = private resident LiveKit join page.
+  if (!/^\/(?:api|callback|ready|share|checks|walkthrough)(?:\/|$)/.test(path)) {
     throw new Error("Unsupported backend path");
   }
   return path;

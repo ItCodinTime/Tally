@@ -1,6 +1,6 @@
-"""Mechus Chert FaceTime worker — runs one FaceTime call via the Chert FaceTime API.
+"""Mechus LiveKit worker for Chert FaceTime or a direct resident browser guest.
 
-Launched as a subprocess by api_server.py with ``MECHUS_JOIN_BACKEND=facetime_chert``.
+Launched with ``MECHUS_JOIN_BACKEND=facetime_chert`` or ``livekit_guest``.
 Replaces the Chromium/Selenium/PulseAudio ``facetime_web`` worker: no browser, no
 container, no host-admit scraping.
 
@@ -39,7 +39,7 @@ def _write_status(path: str, data: dict[str, Any]) -> None:
         pass  # best-effort; coordinator falls back to in-memory state
 
 
-def _apply_env_defaults() -> None:
+def _apply_env_defaults(join_backend: str = "facetime_chert") -> None:
     """FaceTime voice-agent tuning, minus everything PulseAudio/Chromium-specific."""
     from mechus.facetime_env import (
         PRODUCTION_WAKE_PHRASE,
@@ -47,7 +47,7 @@ def _apply_env_defaults() -> None:
         apply_facetime_worker_env_defaults,
     )
 
-    os.environ["MECHUS_JOIN_BACKEND"] = "facetime_chert"
+    os.environ["MECHUS_JOIN_BACKEND"] = join_backend
     os.environ.setdefault("MECHUS_WAKE_PHRASE", PRODUCTION_WAKE_PHRASE)
     if not (os.environ.get("MECHUS_BOT_PERSONA_ID") or "").strip():
         os.environ.setdefault("MECHUS_PERSONAS_ENABLED", "default")
@@ -87,12 +87,14 @@ def main() -> None:
     setup_logging(os.environ.get("MECHUS_LOG_LEVEL", "INFO"))
     log = logging.getLogger(__name__)
 
+    join_backend = (os.environ.get("MECHUS_JOIN_BACKEND") or "facetime_chert").strip().lower()
+    guest_mode = join_backend == "livekit_guest"
     meeting_id = os.environ.get("MECHUS_MEETING_ID", "").strip()
     # For Chert the "meeting link" is the destination: a FaceTime link, phone number or email.
     destination_raw = (
         os.environ.get("MECHUS_CHERT_DESTINATION") or os.environ.get("MECHUS_MEETING_LINK") or ""
     ).strip()
-    if not meeting_id or not destination_raw:
+    if not meeting_id or (not destination_raw and not guest_mode):
         sys.stderr.write(
             "[chert_worker] MECHUS_MEETING_ID and MECHUS_MEETING_LINK (or MECHUS_CHERT_DESTINATION) must be set\n"
         )
@@ -121,7 +123,7 @@ def main() -> None:
             "meeting_id": meeting_id,
             "ts": time.time(),
             "meeting_link": destination_raw,
-            "join_backend": "facetime_chert",
+            "join_backend": join_backend,
             **call_info,
             **extra,
         }
@@ -139,7 +141,7 @@ def main() -> None:
         sys.exit(code)
 
     # ── Config ───────────────────────────────────────────────────────────────
-    _apply_env_defaults()
+    _apply_env_defaults(join_backend)
 
     from mechus.chert_client import (
         MAX_BRIDGE_TOKEN_TTL_S,
@@ -156,18 +158,33 @@ def main() -> None:
     )
 
     chert_cfg = ChertConfig.from_env()
-    missing = chert_cfg.missing()
+    missing = (
+        [
+            name
+            for name, value in (
+                ("LIVEKIT_URL", chert_cfg.livekit_url),
+                ("LIVEKIT_API_KEY", chert_cfg.livekit_api_key),
+                ("LIVEKIT_API_SECRET", chert_cfg.livekit_api_secret),
+            )
+            if not value
+        ]
+        if guest_mode
+        else chert_cfg.missing()
+    )
     if missing:
-        fail("Chert FaceTime is not configured; missing env: " + ", ".join(missing))
+        label = "LiveKit browser walkthrough" if guest_mode else "Chert FaceTime"
+        fail(label + " is not configured; missing env: " + ", ".join(missing))
     lk_ok, lk_reason = livekit_sdk_available_reason()
     if not lk_ok:
         fail(f"LiveKit SDK unavailable ({lk_reason}); pip install -r requirements-chert.txt")
 
-    try:
-        destination_type, destination = classify_destination(destination_raw)
-    except ValueError as exc:
-        fail(str(exc))
-        return
+    destination_type, destination = "browser", destination_raw
+    if not guest_mode:
+        try:
+            destination_type, destination = classify_destination(destination_raw)
+        except ValueError as exc:
+            fail(str(exc))
+            return
     _forced_type = (os.environ.get("MECHUS_CHERT_DESTINATION_TYPE") or "").strip().lower()
     if _forced_type in ("phone", "email", "facetime_link"):
         destination_type = _forced_type
@@ -226,7 +243,7 @@ def main() -> None:
         url=chert_cfg.livekit_url,
         token=agent_token,
         agent_identity=AGENT_IDENTITY,
-        bridge_identity=BRIDGE_IDENTITY,
+        bridge_identity=(os.environ.get("MECHUS_LIVEKIT_GUEST_IDENTITY") or "resident-guest") if guest_mode else BRIDGE_IDENTITY,
         sample_rate_hz=config.sample_rate_hz,
         frame_ms=config.frame_ms,
         video=video_call,
@@ -243,7 +260,7 @@ def main() -> None:
             issue_count=0,
             mode=inspect_mode or "VIDEO",
             unit=inspect_unit or "Live FaceTime video",
-            status="Waiting for FaceTime camera",
+            status="Waiting for resident camera" if guest_mode else "Waiting for FaceTime camera",
         )
 
     # ── MechusAgent boots in the background while the call is being placed ─────
@@ -330,20 +347,14 @@ def main() -> None:
     boot_thread = threading.Thread(target=_boot_agent, daemon=True, name=f"MechusAgentBoot-{meeting_id}")
     boot_thread.start()
 
-    # ── 2. Place the FaceTime call ───────────────────────────────────────────
-    client = ChertClient(chert_cfg)
-    bridge_token = mint_livekit_token(
-        api_key=chert_cfg.livekit_api_key,
-        api_secret=chert_cfg.livekit_api_secret,
-        identity=BRIDGE_IDENTITY,
-        room=room_name,
-        ttl_s=MAX_BRIDGE_TOKEN_TTL_S - 60,
-        name="FaceTime",
-    )
+    # ── 2. Bring in the resident ─────────────────────────────────────────────
+    # FaceTime uses Chert's media bridge. Browser fallback waits for the resident's
+    # short-lived WebRTC participant to join the exact same kind of LiveKit room.
+    client = None if guest_mode else ChertClient(chert_cfg)
     call_id = ""
 
     def end_call() -> None:
-        if not call_id:
+        if not call_id or client is None:
             return
         try:
             client.end_call(call_id)
@@ -362,34 +373,48 @@ def main() -> None:
         write("stopped", facetime_state="stopped")
         sys.exit(0)
 
-    write("joining", facetime_state="opening_link", join_state="dialing")
-    try:
-        envelope = client.create_call(
-            destination=destination,
-            destination_type=destination_type,
-            participant_token=bridge_token,
-            remote_participant_identity=AGENT_IDENTITY,
-            video=video_call,
+    if guest_mode:
+        call_info["livekit_guest"] = True
+        write("joining", facetime_state="joining", join_state="waiting_for_resident")
+        log.info("LiveKit guest worker room=%s; waiting for resident", room_name)
+    else:
+        bridge_token = mint_livekit_token(
+            api_key=chert_cfg.livekit_api_key,
+            api_secret=chert_cfg.livekit_api_secret,
+            identity=BRIDGE_IDENTITY,
+            room=room_name,
+            ttl_s=MAX_BRIDGE_TOKEN_TTL_S - 60,
+            name="FaceTime",
         )
-    except ChertError as exc:
-        session.close()
-        fail(f"Chert refused the call: {exc}")
-        return
-    if envelope.get("_http_status") == 202 or envelope.get("queued"):
-        session.close()
-        fail("Chert line is busy (call was queued, not placed); try again shortly")
-    call_id = call_id_from_envelope(envelope)
-    call_info["chert_call_id"] = call_id
-    call_info["chert_destination_type"] = destination_type
-    log.info(
-        "Chert: call allocated id=%s type=%s room=%s; waiting for answer",
-        call_id or "?", destination_type, room_name,
-    )
+        write("joining", facetime_state="opening_link", join_state="dialing")
+        try:
+            envelope = client.create_call(
+                destination=destination,
+                destination_type=destination_type,
+                participant_token=bridge_token,
+                remote_participant_identity=AGENT_IDENTITY,
+                video=video_call,
+            )
+        except ChertError as exc:
+            session.close()
+            fail(f"Chert refused the call: {exc}")
+            return
+        if envelope.get("_http_status") == 202 or envelope.get("queued"):
+            session.close()
+            fail("Chert line is busy (call was queued, not placed); try again shortly")
+        call_id = call_id_from_envelope(envelope)
+        call_info["chert_call_id"] = call_id
+        call_info["chert_destination_type"] = destination_type
+        log.info(
+            "Chert: call allocated id=%s type=%s room=%s; waiting for answer",
+            call_id or "?", destination_type, room_name,
+        )
 
     # ── 3. Wait for the caller's audio (201 = allocated, not answered) ───────
     # A FaceTime link needs someone in the call to let Mechus in; a direct call just rings.
-    waiting_state = "waiting_for_admit" if destination_type == "facetime_link" else "joining"
-    answer_timeout_s = float(os.environ.get("MECHUS_CHERT_ANSWER_TIMEOUT_S", "120") or "120")
+    waiting_state = "joining" if guest_mode else ("waiting_for_admit" if destination_type == "facetime_link" else "joining")
+    timeout_env = "MECHUS_LIVEKIT_GUEST_WAIT_S" if guest_mode else "MECHUS_CHERT_ANSWER_TIMEOUT_S"
+    answer_timeout_s = float(os.environ.get(timeout_env, "1800" if guest_mode else "120") or ("1800" if guest_mode else "120"))
     t0 = time.monotonic()
     last_poll = 0.0
     while not session.remote_audio.is_set():
@@ -398,11 +423,12 @@ def main() -> None:
         if session.call_ended.is_set():
             shutdown_early(f"call ended before it was answered ({session.end_reason or 'unknown'})")
         if (time.monotonic() - t0) > answer_timeout_s:
-            shutdown_early(f"FaceTime call was not answered within {int(answer_timeout_s)}s")
+            label = "Browser walkthrough was not opened" if guest_mode else "FaceTime call was not answered"
+            shutdown_early(f"{label} within {int(answer_timeout_s)}s")
         if agent_boot_error:
             shutdown_early(f"MechusAgent failed to start: {agent_boot_error[0]}")
         now = time.monotonic()
-        if call_id and now - last_poll >= 3.0:
+        if call_id and client is not None and now - last_poll >= 3.0:
             last_poll = now
             try:
                 c_status, c_reason = call_status_from_envelope(client.get_call(call_id))
@@ -422,7 +448,7 @@ def main() -> None:
         write(
             "joining",
             facetime_state=waiting_state,
-            join_state="bridge_joined" if session.bridge_joined.is_set() else "ringing",
+            join_state=("resident_joined" if session.bridge_joined.is_set() else "waiting_for_resident") if guest_mode else ("bridge_joined" if session.bridge_joined.is_set() else "ringing"),
             facetime_ready=True,
         )
         time.sleep(0.25)
@@ -437,27 +463,27 @@ def main() -> None:
         return
 
     write("active", facetime_state="in_call", facetime_ready=True)
-    log.info("Chert worker active: meeting_id=%s call_id=%s", meeting_id, call_id)
+    log.info("LiveKit worker active: meeting_id=%s call_id=%s", meeting_id, call_id)
 
     # Greet once FaceTime is connected (bridge_ready), not merely when the bridge's track
     # shows up. Wait briefly for the signal, then greet anyway: silence gets the call dropped.
     greeting = agent_holder.get("greeting")
     if greeting is not None:
         _g0 = time.monotonic()
-        _ready = False
-        while time.monotonic() - _g0 < 4.0 and not session.call_ended.is_set():
+        _ready = guest_mode
+        while not guest_mode and time.monotonic() - _g0 < 4.0 and not session.call_ended.is_set():
             if "chert_bridge_ready" in str(getattr(session, "room_metadata", "") or ""):
                 _ready = True
                 break
             try:
-                _ev = json.dumps(client.get_call_events(call_id)) if call_id else ""
+                _ev = json.dumps(client.get_call_events(call_id)) if client is not None and call_id else ""
             except Exception:  # noqa: BLE001
                 _ev = ""
             if "bridge_ready" in _ev or "call.started" in _ev:
                 _ready = True
                 break
             time.sleep(0.4)
-        log.info("Chert: greeting caller (bridge_ready=%s, waited %.1fs)", _ready, time.monotonic() - _g0)
+        log.info("LiveKit: greeting resident (ready=%s, waited %.1fs)", _ready, time.monotonic() - _g0)
         try:
             session.audio_out.play(greeting.audio_f32, greeting.sample_rate_hz)
         except Exception as exc:  # noqa: BLE001
@@ -576,7 +602,7 @@ def main() -> None:
             session.update_video_card(
                 issue_count=_issue_count,
                 mode=inspect_mode or "VIDEO",
-                unit=inspect_unit or "Live FaceTime video",
+                unit=inspect_unit or ("Live browser video" if guest_mode else "Live FaceTime video"),
                 status=inspector.card_status() if inspector is not None else "Live video connected",
             )
         write(

@@ -1398,13 +1398,25 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
           await load();
         } catch (e) { fail(callFailure(e.message) || e.message); toast(e.message, "err"); busy(btn, false); }
       };
+      const browserBtn = el("button", { class: "btn btn-ghost btn-sm", type: "button" }, icon("link", 14), "Android / browser link");
+      browserBtn.onclick = async () => {
+        busy(browserBtn, true, "Creating…"); clear();
+        try {
+          const d = await api(`/api/estates/properties/${t.id}/walkthrough-link`, { method: "POST", body: { inspect_mode: mode, occupancy_id: (t.occupancy || {}).id || "" } });
+          const link = (d.walkthrough || {}).url || "";
+          if (!link) throw new Error("The walkthrough link was not returned");
+          try { await navigator.clipboard.writeText(link); toast("Private browser link copied. It works once for 30 minutes."); }
+          catch { prompt("Copy this private walkthrough link:", link); }
+        } catch (e) { fail(e.message); toast(e.message, "err"); }
+        finally { busy(browserBtn, false); }
+      };
       return el("div", { class: "tenant-check" }, el("h3", { text: title }),
         el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } }, el("span", { class: "tag " + tone, text: label }), c ? el("span", { class: "small muted", text: ago(c.at) }) : null),
         c && c.error ? el("div", { class: "call-error", role: "alert", text: callFailure(c.error) }) : null,
         c && (c.findings.length || c.not_shown.length) ? el("ul", { class: "tenant-detail" },
           c.findings.map((f) => el("li", null, el("b", { text: cap(f.severity || "low") + ": " }), `${f.issue}${f.surface ? " (" + f.surface + ")" : ""}`)),
           c.not_shown.map((a) => el("li", { text: "Not shown: " + a }))) : null,
-        el("div", { class: "row", style: { marginTop: "10px", gap: "8px", flexWrap: "wrap" } }, btn,
+        el("div", { class: "row", style: { marginTop: "10px", gap: "8px", flexWrap: "wrap" } }, btn, browserBtn,
           c && c.report_url ? el("a", { class: "btn btn-ghost btn-sm", href: c.report_url, target: "_blank", rel: "noopener" }, icon("doc", 14), "View report") : null));
     };
     const tenantCard = (t) => el("section", { class: "card card-pad tenant-card" },
@@ -1413,6 +1425,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
           el("div", { class: "small muted", text: [t.unit, (t.occupancy || {}).bed_label, t.resident.phone || "no phone number"].filter(Boolean).join(" · ") })),
         el("a", { class: "btn btn-ghost btn-sm", href: `#/p/${t.id}/details`, text: "Details" })),
       el("div", { class: "tenant-checks" },
+        checkBox(t, "move_in", "Move-in check", "Start move-in check"),
         checkBox(t, "move_out", "Move-out check", "Start move-out check")));
 
     let live = false;
@@ -1566,7 +1579,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
       statusLabel.textContent = labels[raw] || cap(raw);
       statusPill.dataset.state = raw;
       const people = Array.isArray(s.participants) ? s.participants.length : 0;
-      const backend = ({ facetime_chert: "FaceTime", facetime_web: "FaceTime", zoom_sdk: "Zoom" })[s.join_backend] || "";
+      const backend = ({ facetime_chert: "FaceTime", facetime_web: "FaceTime", livekit_guest: "Browser walkthrough", zoom_sdk: "Zoom" })[s.join_backend] || "";
       statusMeta.textContent = [backend, people ? `${people} participant${people === 1 ? "" : "s"}` : "", s.facetime_phase_label || s.zoom_join_state || ""].filter(Boolean).join(" · ") || (meeting.active ? "Connecting to the call" : "No active meeting");
       leave.hidden = !meeting.active;
       renderTranscript(Array.isArray(s.live_transcripts) ? s.live_transcripts : []);
@@ -1886,6 +1899,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     if ((x = path.match(/^\/api\/estates\/inspections\/([^/]+)$/))) return { inspection: D.insps[x[1]] };
     if ((x = path.match(/^\/api\/estates\/inspections\/([^/]+)\/findings\/([^/]+)$/))) { const i = D.insps[x[1]]; const f = i.findings.find((q) => q.id === x[2]); Object.assign(f, opts.body.review ? { review: opts.body.review } : {}); if (opts.body.cost_low != null) f.cost = { ...f.cost, low: opts.body.cost_low, high: opts.body.cost_high, chargeable: true, basis: "Edited by landlord" }; i.totals.pending_review = i.findings.filter((q) => q.review === "pending").length; return { inspection: i }; }
     if ((x = path.match(/^\/api\/estates\/properties\/([^/]+)\/messages$/))) { const t = opts.body ? opts.body.text : (opts.form && opts.form.get("text")) || "Photo"; D.events[x[1]].push({ id: "e" + Math.random(), kind: "message", direction: "out", actor: "Mechus", text: t, ts: Date.now() / 1000, message_id: "m" + Math.random(), tapbacks: [] }); return { event: {} }; }
+    if (path.endsWith("/walkthrough-link")) return { walkthrough: { url: "https://tally.example/walkthrough/demo", meeting_id: "demo-browser-call" } };
     if (path.endsWith("/react") || path.endsWith("/typing") || path.endsWith("/send") || path.endsWith("/voice-note") || path.endsWith("/direct") || path.endsWith("/facetime") || path.endsWith("/group") || path === "/api/estates/test-send" || path.endsWith("/edit")) return { ok: true };
     if (path === "/api/estates/reports") return { reports: Object.values(D.insps).map((i) => ({ ...card(i), property: { id: "p_demo", name: "Harbor Lofts 4B" }, disputes: 0 })),
       recurring: [{ property_id: "p_demo", property: "Harbor Lofts 4B", room: "Bathroom", item: "tub tile", count: 2, hits: [{ category: "defect" }, { category: "pre_existing" }] }] };

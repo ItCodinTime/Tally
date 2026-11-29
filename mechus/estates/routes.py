@@ -25,7 +25,14 @@ _STATIC = Path(__file__).resolve().parent.parent / "static"
 MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 
 # Paths that must work without the dashboard API key.
-PUBLIC_PREFIXES = ("/r/", "/api/estates/public/", "/webhooks/chert", "/checks/")
+PUBLIC_PREFIXES = (
+    "/r/",
+    "/api/estates/public/",
+    "/api/estates/walkthrough/",
+    "/walkthrough/",
+    "/webhooks/chert",
+    "/checks/",
+)
 PUBLIC_PATHS = ("/properties", "/tenants", "/residents")
 
 
@@ -87,6 +94,20 @@ def page_residents():
     return redirect("/dashboard#/tenants")
 
 
+@bp.get("/walkthrough/<token>")
+def page_walkthrough(token: str):
+    """Camera-first resident join page; the bearer token is exchanged only on tap."""
+    from mechus.estates import walkthrough_invites
+
+    if walkthrough_invites.inspect(token) is None:
+        return Response("Walkthrough link not found", status=404, mimetype="text/plain")
+    resp = send_from_directory(_STATIC, "walkthrough.html")
+    resp.headers["Cache-Control"] = "no-store, private"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
 def _walkthrough_checks(pid: str) -> list[dict[str, Any]]:
     """Live walkthrough calls for a property, newest first, with what Mechus found.
 
@@ -101,7 +122,7 @@ def _walkthrough_checks(pid: str) -> list[dict[str, Any]]:
     for ev in store.list_events(pid, limit=500):
         mode = str(ev.get("inspect_mode") or "")
         mid = str(ev.get("meeting_id") or "")
-        if ev.get("kind") != "facetime" or mode not in ("move_in", "move_out") or not re.fullmatch(r"[\w.-]{1,80}", mid):
+        if ev.get("kind") not in ("facetime", "livekit_walkthrough") or mode not in ("move_in", "move_out") or not re.fullmatch(r"[\w.-]{1,80}", mid):
             continue
         status: dict[str, Any] = {}
         try:
@@ -911,6 +932,154 @@ def facetime(pid: str):
 
         check_reports.notify_landlord_when_done(pid, call["meeting_id"], _find_check)
     return {"call": call}
+
+
+@bp.post("/api/estates/properties/<pid>/walkthrough-link")
+@api
+def create_walkthrough_link(pid: str):
+    """Start the LiveKit agent and create a private Android/browser fallback link."""
+    import uuid
+
+    from mechus.chert_client import ChertConfig, livekit_sdk_available_reason
+    from mechus.estates import walkthrough_invites
+
+    prop = store.get_property(pid)
+    if prop is None:
+        raise KeyError(pid)
+    d = _body()
+    mode = str(d.get("inspect_mode") or "move_in").strip().lower().replace("-", "_")
+    if mode not in ("move_in", "move_out"):
+        raise ValueError("inspect_mode must be move_in or move_out")
+    occupancy_id = str(d.get("occupancy_id") or "").strip()
+    if not occupancy_id:
+        active = store.list_occupancies(pid, active_only=True)
+        if len(active) != 1:
+            raise ValueError("occupancy_id is required unless the unit has exactly one current resident")
+        occupancy_id = active[0]["id"]
+    occupancy = store.get_occupancy(occupancy_id)
+    if occupancy is None or occupancy.get("property_id") != pid:
+        raise ValueError("occupancy_id must belong to this property")
+    resident = store.get_resident(str(occupancy.get("resident_id") or "")) or {}
+
+    cfg = ChertConfig.from_env()
+    livekit_missing = [
+        name
+        for name, value in (
+            ("LIVEKIT_URL", cfg.livekit_url),
+            ("LIVEKIT_API_KEY", cfg.livekit_api_key),
+            ("LIVEKIT_API_SECRET", cfg.livekit_api_secret),
+        )
+        if not value
+    ]
+    if livekit_missing:
+        raise RuntimeError("Browser walkthroughs are not configured: set " + ", ".join(livekit_missing))
+    lk_ok, lk_reason = livekit_sdk_available_reason()
+    if not lk_ok:
+        raise RuntimeError(f"LiveKit SDK is unavailable: {lk_reason}")
+
+    meeting_id = "walk-" + uuid.uuid4().hex
+    ttl_s = int(d.get("ttl_s") or walkthrough_invites.DEFAULT_TTL_S)
+    token, invite = walkthrough_invites.create(
+        property_id=pid,
+        occupancy_id=occupancy_id,
+        meeting_id=meeting_id,
+        mode=mode,
+        resident_name=str(resident.get("name") or "Resident"),
+        ttl_s=ttl_s,
+    )
+    store.append_event(pid, {
+        "kind": "walkthrough_invite",
+        "direction": "out",
+        "actor": "Tally",
+        "text": f"Created private browser {mode.replace('_', '-')} walkthrough link",
+        "meeting_id": meeting_id,
+        "inspect_mode": mode,
+        "occupancy_id": occupancy_id,
+        "expires_at": invite["expires_at"],
+    })
+    public_base = (os.getenv("MECHUS_PUBLIC_BASE_URL") or "").rstrip("/")
+    if not public_base and request.headers.get("X-Mechus-Vercel-Bridge") == "1":
+        forwarded_host = (request.headers.get("X-Forwarded-Host") or "").split(",", 1)[0].strip()
+        if re.fullmatch(r"[A-Za-z0-9.-]+(?::\d{1,5})?", forwarded_host):
+            public_base = "https://" + forwarded_host
+    public_base = public_base or request.url_root.rstrip("/")
+    return {
+        "walkthrough": {
+            "url": public_base + "/walkthrough/" + token,
+            "meeting_id": meeting_id,
+            "occupancy_id": occupancy_id,
+            "inspect_mode": mode,
+            "expires_at": invite["expires_at"],
+            "status_url": f"/api/status?meeting_id={meeting_id}",
+        }
+    }
+
+
+@bp.post("/api/estates/walkthrough/<token>/join")
+@api
+def join_walkthrough(token: str):
+    """Exchange a one-time invite for a short-lived, room-only LiveKit JWT."""
+    from mechus.chert_client import ChertConfig, mint_livekit_token, room_name_for_meeting
+    from mechus.estates import walkthrough_invites
+
+    cfg = ChertConfig.from_env()
+    if not cfg.livekit_url or not cfg.livekit_api_key or not cfg.livekit_api_secret:
+        raise RuntimeError("Browser walkthroughs are temporarily unavailable")
+    invite = walkthrough_invites.consume(token)
+    occupancy = store.get_occupancy(str(invite.get("occupancy_id") or ""))
+    if occupancy is None or occupancy.get("property_id") != invite.get("property_id"):
+        raise ValueError("This walkthrough is no longer available")
+    meeting_id = str(invite["meeting_id"])
+    payload = {
+        "meeting_link": f"livekit://{meeting_id}",
+        "meeting_id": meeting_id,
+        "join_backend": "livekit_guest",
+        "user_id": f"property-{invite['property_id']}",
+        "display_name": "Tally",
+        "video": True,
+        "inspect_mode": str(invite["mode"]),
+        "inspect_unit": str(invite["occupancy_id"]),
+    }
+    internal_headers = {}
+    api_key = (os.getenv("MECHUS_API_KEY") or "").strip()
+    if api_key:
+        internal_headers["X-API-Key"] = api_key
+    started = current_app.test_client().post("/api/join-meeting", json=payload, headers=internal_headers)
+    started_data = started.get_json(silent=True) or {}
+    if started.status_code >= 400:
+        raise RuntimeError(str(started_data.get("error") or "Could not start the browser walkthrough"))
+    store.append_event(str(invite["property_id"]), {
+        "kind": "livekit_walkthrough",
+        "direction": "in",
+        "actor": str(invite.get("resident_name") or "Resident"),
+        "text": f"Opened private browser {str(invite['mode']).replace('_', '-')} walkthrough",
+        "meeting_id": meeting_id,
+        "inspect_mode": invite["mode"],
+        "occupancy_id": invite["occupancy_id"],
+    })
+    identity = "resident-guest"
+    access_token = mint_livekit_token(
+        api_key=cfg.livekit_api_key,
+        api_secret=cfg.livekit_api_secret,
+        identity=identity,
+        room=room_name_for_meeting(meeting_id),
+        ttl_s=20 * 60,
+        name=str(invite.get("resident_name") or "Resident"),
+        can_publish=True,
+        can_subscribe=True,
+    )
+    response = jsonify({
+        "success": True,
+        "connection": {
+            "url": cfg.livekit_url,
+            "token": access_token,
+            "meeting_id": invite["meeting_id"],
+            "mode": invite["mode"],
+        }
+    })
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @bp.post("/api/estates/test-send")

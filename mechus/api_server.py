@@ -432,7 +432,7 @@ def _build_status_payload_from_worker_disk(meeting_id: str) -> dict[str, Any] | 
         and st in ("starting", "joining")
         and not bot_waiting
     )
-    bot_in_call = st == "active" and join_backend in ("zoom_sdk", "facetime_web", "facetime_chert")
+    bot_in_call = st == "active" and join_backend in ("zoom_sdk", "facetime_web", "facetime_chert", "livekit_guest")
 
     payload: dict[str, Any] = {
         "active": st in ("starting", "joining", "active"),
@@ -1017,7 +1017,7 @@ class MechusSession:
     zoom_bot: object = None  # Zoom SDK bot (when join_backend=zoom_sdk inline) for leave/cleanup
     worker_proc: object = None  # subprocess.Popen for zoom_sdk subprocess mode
     worker_container: str | None = None  # docker container name/id for containerized worker backends (e.g. facetime_web)
-    join_backend: str = ""  # resolved backend for this session (browser, external, zoom_sdk, facetime_web)
+    join_backend: str = ""  # browser, external, zoom_sdk, facetime_web/chert, or livekit_guest
     participants: dict[str, str] | None = None
     participant_names: list[str] | None = None
     active_speaker_names: list[str] | None = None
@@ -2586,7 +2586,7 @@ def join_meeting():
         "share_to_team_context": false (optional; add this meeting to team context when stopped),
         "meeting_id": "meeting-123" (optional, auto-generated if not provided),
         "display_name": "Mechus" (optional),
-        "join_backend": "browser" | "external" | "zoom_sdk" | "facetime_web" (optional; if omitted, inferred from meeting_link for FaceTime/Zoom URLs, else MECHUS_JOIN_BACKEND or "browser"),
+        "join_backend": "browser" | "external" | "zoom_sdk" | "facetime_web" | "facetime_chert" | "livekit_guest" (optional; if omitted, inferred from meeting_link for FaceTime/Zoom URLs, else MECHUS_JOIN_BACKEND or "browser"),
         "recording_token": "..." (optional; Zoom local recording join token – pre-grants recording, no host prompt. See docs/PRODUCTION_HEADLESS.md)
         "zak_token": "..." (optional but required since Mar 2026 to join meetings outside the SDK app's own Zoom account. Host generates via GET https://api.zoom.us/v2/users/me/token?type=zak)
         "participant_emails": {"Full Name or Alias": "person@company.com"} (optional; dashboard metadata used for action-item email routing),
@@ -2697,7 +2697,7 @@ def join_meeting():
                 )
         if join_backend == "chert":
             join_backend = "facetime_chert"
-        if join_backend not in ("browser", "external", "zoom_sdk", "facetime_web", "facetime_chert"):
+        if join_backend not in ("browser", "external", "zoom_sdk", "facetime_web", "facetime_chert", "livekit_guest"):
             join_backend = "browser"
 
         camera_value = data.get("camera")
@@ -2952,6 +2952,40 @@ def join_meeting():
                     "status": existing_session.status,
                     "deduped": True,
                 }), 200
+
+        # Direct LiveKit resident participant: same inspection agent as FaceTime, but no
+        # Chert line or Apple identity is involved. The public route mints the resident JWT.
+        if join_backend == "livekit_guest":
+            from mechus.chert_client import ChertConfig, livekit_sdk_available_reason
+
+            if multi_bots:
+                return jsonify({
+                    "success": False,
+                    "error": 'Multi-bot invite is not supported with join_backend "livekit_guest".',
+                }), 400
+            _lk_cfg = ChertConfig.from_env()
+            _lk_missing = [
+                name
+                for name, value in (
+                    ("LIVEKIT_URL", _lk_cfg.livekit_url),
+                    ("LIVEKIT_API_KEY", _lk_cfg.livekit_api_key),
+                    ("LIVEKIT_API_SECRET", _lk_cfg.livekit_api_secret),
+                )
+                if not value
+            ]
+            if _lk_missing:
+                return jsonify({
+                    "success": False,
+                    "error": "LiveKit browser walkthrough is not configured. Missing in .env: " + ", ".join(_lk_missing),
+                    "missing_env": _lk_missing,
+                }), 503
+            _lk_ok, _lk_reason = livekit_sdk_available_reason()
+            if not _lk_ok:
+                return jsonify({
+                    "success": False,
+                    "error": "LiveKit SDK is not installed. Run: pip install -r requirements-chert.txt",
+                    "detail": _lk_reason,
+                }), 503
 
         # FaceTime web validation: join is via Chromium in a worker container (worker normalizes facetime:// → https).
         if join_backend == "facetime_web":
@@ -3770,15 +3804,17 @@ def join_meeting():
                         "Zoom SDK worker subprocess started: pid=%s meeting_id=%s",
                         worker_proc.pid, _meeting_id,
                     )
-                elif _join_backend == "facetime_chert":
-                    # Chert FaceTime API: a plain subprocess (no Chromium/PulseAudio container).
-                    # The worker joins a LiveKit room, asks Chert to place the call, and runs
-                    # MechusAgent on the room's audio. Voice-agent env tuning happens in the worker.
+                elif _join_backend in ("facetime_chert", "livekit_guest"):
+                    # A plain LiveKit subprocess (no Chromium/PulseAudio container). Chert
+                    # supplies the FaceTime participant; browser mode waits for the signed
+                    # resident guest participant instead.
                     from mechus.notes_paths import apply_notes_paths_to_env
 
                     worker_env = os.environ.copy()
                     apply_notes_paths_to_env(worker_env)
-                    worker_env["MECHUS_JOIN_BACKEND"] = "facetime_chert"
+                    worker_env["MECHUS_JOIN_BACKEND"] = _join_backend
+                    if _join_backend == "livekit_guest":
+                        worker_env["MECHUS_LIVEKIT_GUEST_IDENTITY"] = "resident-guest"
                     _chert_opts = _CHERT_CALL_OPTIONS.pop(str(_meeting_id), {})
                     if _chert_opts.get("video"):
                         worker_env["MECHUS_CHERT_VIDEO"] = "1"
@@ -3814,8 +3850,8 @@ def join_meeting():
                         stderr=sys.stderr,
                     )
                     log.info(
-                        "Chert FaceTime worker subprocess started: pid=%s meeting_id=%s",
-                        worker_proc.pid, _meeting_id,
+                        "LiveKit worker subprocess started: backend=%s pid=%s meeting_id=%s",
+                        _join_backend, worker_proc.pid, _meeting_id,
                     )
                 else:
                     worker_proc = None
@@ -4341,11 +4377,21 @@ def get_status():
                 "waiting_for_name",
                 "waiting_for_join_click",
             )
-            _ftdash = (
-                facetime_dashboard_labels(facetime_state)
-                if _jb in ("facetime_web", "facetime_chert")
-                else {"facetime_phase": "", "facetime_phase_label": "", "facetime_state_label": ""}
-            )
+            if _jb == "livekit_guest":
+                if _fs == "in_call":
+                    _ftdash = {"facetime_phase": "in_meeting", "facetime_phase_label": "Resident connected", "facetime_state_label": "Browser walkthrough in progress"}
+                elif _fs in ("ended", "stopped"):
+                    _ftdash = {"facetime_phase": "ended", "facetime_phase_label": "Walkthrough ended", "facetime_state_label": "Browser walkthrough ended"}
+                elif _fs == "error":
+                    _ftdash = {"facetime_phase": "error", "facetime_phase_label": "Something went wrong", "facetime_state_label": "Browser walkthrough error"}
+                else:
+                    _ftdash = {"facetime_phase": "connecting", "facetime_phase_label": "Waiting for resident", "facetime_state_label": "Opening private browser room"}
+            else:
+                _ftdash = (
+                    facetime_dashboard_labels(facetime_state)
+                    if _jb in ("facetime_web", "facetime_chert")
+                    else {"facetime_phase": "", "facetime_phase_label": "", "facetime_state_label": ""}
+                )
 
             snap = {
                 "status": session.status,
@@ -4475,7 +4521,7 @@ def get_status():
                 or (snap.get("facetime_state") == "in_call")
                 or (
                     _st == "active"
-                    and snap.get("join_backend") in ("zoom_sdk", "facetime_web", "facetime_chert")
+                    and snap.get("join_backend") in ("zoom_sdk", "facetime_web", "facetime_chert", "livekit_guest")
                 )
                 or bool(snap.get("receiving_audio"))
                 or int(snap.get("transcript_chunks") or 0) > 0

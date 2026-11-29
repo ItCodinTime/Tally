@@ -24,6 +24,7 @@ def test_vercel_config_routes_static_dashboard_and_backend_bridge():
     assert rewrites["/health"] == "/health.json"
     assert rewrites["/tenants"] == "/dashboard.html"
     assert rewrites["/checks/:path*"] == "/api/proxy?path=/checks/:path*"
+    assert rewrites["/walkthrough/:path*"] == "/api/proxy?path=/walkthrough/:path*"
     assert "/webhooks/:path*" not in rewrites
 
 

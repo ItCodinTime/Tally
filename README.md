@@ -16,6 +16,8 @@ the legacy Mechus meeting assistant still share one process.
   live frames in MongoDB, with a local-file fallback.
 - `mechus/static/` contains the Tally landing page, dashboard, and public report.
 - `mechus/chert_worker.py` and the FaceTime/LiveKit modules run guided calls.
+  FaceTime remains the primary iPhone transport; Android and other browsers join
+  the same agent through a private LiveKit guest link.
 
 The estates store is currently file-backed under `MECHUS_ESTATES_DIR`. It is a
 development and migration implementation, not the final horizontally scalable
@@ -42,6 +44,12 @@ current residents must identify the occupancy before creating either inspection.
 Live FaceTime calls use the occupancy ID as their storage key and only compare
 against the latest move-in walkthrough for that key.
 
+The resident roster can also create a 30-minute, one-time browser walkthrough
+link. The URL token is stored only as a SHA-256 digest and exchanged once for a
+20-minute JWT restricted to one random LiveKit room. The API secret never reaches
+the resident device. This is a controlled fallback for Android, an unverified
+FaceTime recipient, or a failed iPhone call—not an authentication bypass.
+
 AI findings begin with responsibility `undetermined`. Pre-existing damage and
 normal wear begin as `not_chargeable`. Assigning an individual resident, shared
 responsibility, or property responsibility is an explicit human review action.
@@ -60,6 +68,7 @@ frames/<inspection_id>/...
 evidence/<inspection_id>/...
 timeline/<property_id>.jsonl
 outbox/<outbox_id>.json
+walkthrough_invites/<token_digest>.json
 ```
 
 Original uploads are preserved. Derived frames and annotated evidence are stored
