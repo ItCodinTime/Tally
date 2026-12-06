@@ -4,10 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mechus · Property dashboard</title>
-<link rel="icon" type="image/png" href="/static/img/favicon.png">
+<link rel="icon" type="image/svg+xml" href="/static/img/tally-favicon.svg">
+<link rel="apple-touch-icon" href="/static/img/tally-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
 :root {
   --bg: #000; --surface: #0a0a0a; --surface-2: #111; --surface-3: #1a1a1a;
@@ -316,6 +317,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
 .tenant-add { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 10px; align-items: end; }
 .tenant-card { margin-top: 14px; }
 .tenant-card h2 { font-size: 17px !important; margin: 0; }
+.resident-meta select.input { min-height: 28px; width: auto; margin-left: 8px; padding: 3px 26px 3px 8px; font-size: 12px; }
 .tenant-checks { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 14px; }
 .tenant-check { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--surface-2); }
 .tenant-check h3 { margin: 0 0 8px; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
@@ -370,17 +372,15 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
 <header class="hdr" id="top">
   <div class="hdr-row">
     <a class="brand" href="#/overview" aria-label="Tally student housing home">
-      <img class="brand-mark" src="/static/img/tally-avatar.svg" alt="" width="24" height="24">
-      <span class="brand-text">Tally</span>
-      <span class="brand-product">Student housing operations</span>
+      <img class="brand-logo" src="/static/img/tally-logo.svg" alt="Tally" width="82" height="23">
     </a>
     <span class="slash" aria-hidden="true">/</span>
     <div class="crumbs" id="crumbs"></div>
     <span class="spacer"></span>
     <span class="demo-badge" id="demoBadge" hidden>demo data</span>
     <div class="row" id="topActions"></div>
-    <label class="search" id="globalSearch"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input id="search" type="search" placeholder="Search properties…" autocomplete="off" aria-label="Search properties"><kbd>/</kbd></label>
-    <button class="btn btn-primary btn-sm" id="createBtn" type="button" aria-label="New unit"><svg class="create-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span class="lbl">New unit</span></button>
+    <label class="search" id="globalSearch"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input id="search" type="search" placeholder="Search units and residents" autocomplete="off" aria-label="Search units and residents"><kbd>/</kbd></label>
+    <button class="btn btn-primary btn-sm" id="createBtn" type="button" aria-label="Add unit"><svg class="create-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span class="lbl">Add unit</span></button>
     <a class="me" id="meBtn" href="#/settings" aria-label="Settings"></a>
   </div>
   <nav class="tabsbar" id="nav" aria-label="Sections"></nav>
@@ -618,7 +618,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
   };
 
   // ---------- chrome ----------
-  const NAV = [["tenants", "Residents"], ["overview", "Overview"], ["properties", "Units"], ["meetings", "Meetings"], ["inspections", "Inspections"], ["messages", "iMessage"], ["reports", "Reports"]];
+  const NAV = [["tenants", "Residents"], ["overview", "Overview"], ["properties", "Units"], ["inspections", "Inspections"], ["messages", "iMessage"], ["reports", "Reports"], ["meetings", "Meetings"]];
   function renderNav(active, counts = {}) {
     rc($("nav"), NAV.map(([key, label]) => el("a", { href: "#/" + key, class: active === key ? "on" : "", "aria-current": active === key ? "page" : null },
       label, counts[key] ? el("span", { class: "count", text: counts[key] }) : null)));
@@ -652,11 +652,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
 
   // ---------- router ----------
   function parseRoute() {
-    const [path, q] = (location.hash.slice(1) || "/tenants").split("?");
+    const [path, q] = (location.hash.slice(1) || "/overview").split("?");
     const parts = path.split("/").filter(Boolean);
     const query = new URLSearchParams(q || "");
     if (parts[0] === "p") return { view: "property", pid: parts[1], tab: parts[2] || "inspections", iid: parts[3] || "", query };
-    return { view: parts[0] || "tenants", query };
+    return { view: parts[0] || "overview", query };
   }
   async function route() {
     clearTimers();
@@ -692,7 +692,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
   addEventListener("hashchange", route);
 
   // ---------- overview ----------
-  const GRADS = [["#4f46e5", "#ec4899"], ["#0ea5e9", "#22c55e"], ["#f97316", "#eab308"], ["#8b5cf6", "#06b6d4"], ["#ef4444", "#f59e0b"], ["#10b981", "#3b82f6"]];
+  const GRADS = [["#e9f7b8", "#e9f7b8"], ["#fbe0d6", "#fbe0d6"], ["#eceee9", "#eceee9"], ["#f4ead0", "#f4ead0"], ["#e1e9e3", "#e1e9e3"], ["#e4eaf1", "#e4eaf1"]];
   const gradFor = (s) => { let h = 0; for (const c of s || "") h = (h * 31 + c.charCodeAt(0)) >>> 0; const g = GRADS[h % GRADS.length]; return `linear-gradient(135deg, ${g[0]}, ${g[1]})`; };
   const compact = (n) => n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "m" : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : String(Math.round(n || 0));
   const trendNode = (pct) => pct == null ? null : el("span", { class: "trend " + (pct > 0 ? "up" : pct < 0 ? "down" : ""), text: (pct > 0 ? "+" : "") + pct.toFixed(1) + "%" });
@@ -718,14 +718,14 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
       el("div", { class: "stat-label", text: label }), el("div", { class: "stat-value num", text: value }),
       el("div", { class: "stat-sub" }, trendNode(trend), el("span", { text: sub })));
     const stats = el("div", { class: "stats" },
-      stat("Properties", String(k.properties || 0), `${withGroup} with an iMessage group`, "#/properties", k.properties_trend),
-      stat("Open repairs", String(k.open_issues || 0), "reported in group chats", "#/messages"),
+      stat("Units", String(k.properties || 0), `${withGroup} in iMessage`, "#/properties", k.properties_trend),
+      stat("Open repairs", String(k.open_issues || 0), "", "#/messages"),
       stat("Reports to review", String(k.pending_review || 0), "waiting for your sign-off", "#/reports?filter=review"),
       stat("Est. chargeable", "$" + compact(k.chargeable_high || 0), k.chargeable_low ? range(k.chargeable_low, k.chargeable_high) + " across move-outs" : "across move-out reports", "#/reports?filter=move_out", k.chargeable_trend));
 
-    // Properties
+    // Units
     const plist = el("section", { class: "ov-card" },
-      el("div", { class: "ov-head" }, el("h2", { text: "Properties" }), el("span", { class: "meta", text: String(S.props.length) }), el("a", { class: "more", href: "#/properties" }, "View all →")),
+      el("div", { class: "ov-head" }, el("h2", { text: "Units" }), el("span", { class: "meta", text: String(S.props.length) }), el("a", { class: "more", href: "#/properties" }, "View all")),
       S.props.length ? S.props.slice(0, 6).map((p) => {
         const l = p.latest, [st, tone] = propStatus(p), t = (l && l.totals) || {};
         const amt = l && l.status === "ready" && l.kind === "move_out" ? money(t.chargeable_high || 0) : "—";
@@ -736,8 +736,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
           el("span", { class: "status " + tone }, el("i"), st),
           el("span", { class: "amt", text: amt, title: "Est. chargeable on the latest move-out" }),
           el("span", { class: "when", text: ago((l && (l.processed_at || l.created_at)) || p.updated_at || p.created_at) }));
-      }) : [el("div", { class: "empty", style: { padding: "36px 20px" } }, el("strong", { text: "No properties yet" }), el("span", { text: "Add one, or load the sample to see a finished report." }),
-        el("div", { class: "row", style: { justifyContent: "center", marginTop: "16px" } }, el("button", { class: "btn btn-primary", onclick: () => openPropertyModal() }, icon("plus"), "New property"), sampleBtn()))]);
+      }) : [el("div", { class: "empty", style: { padding: "36px 20px" } }, el("strong", { text: "No units yet" }), el("span", { text: "Add a unit, or load the sample to see a finished report." }),
+        el("div", { class: "row", style: { justifyContent: "center", marginTop: "16px" } }, el("button", { class: "btn btn-primary", onclick: () => openPropertyModal() }, icon("plus"), "Add unit"), sampleBtn()))]);
 
     // Activity
     let n = store.get("ovRange", "7") === "30" ? 30 : 7;
@@ -768,7 +768,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     // Messages
     const msgs = d.messages || [];
     const messages = el("section", { class: "ov-card" },
-      el("div", { class: "ov-head" }, el("h2", { text: "iMessage activity" }), d.today_messages ? el("span", { class: "meta", text: `${d.today_messages} today` }) : null, el("a", { class: "more", href: "#/messages" }, "Manage →")),
+      el("div", { class: "ov-head" }, el("h2", { text: "iMessage activity" }), d.today_messages ? el("span", { class: "meta", text: `${d.today_messages} today` }) : null, el("a", { class: "more", href: "#/messages" }, "Manage")),
       msgs.length ? el("div", null, msgs.slice(0, 4).map((m) => {
         const who = m.actor && !/^\+?\d/.test(m.actor) ? m.actor : cap(m.role || "") || "Someone";
         return el("a", { class: "msgrow", href: `#/p/${m.property_id}/messages` }, el("span", { class: "av", style: { background: gradFor(who) }, text: initials(who) }),
@@ -786,10 +786,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
         : el("div", { class: "none", text: "Add tenants and landlords to a property so Mechus can text them." }));
 
     rc($("view"),
-      el("div", { class: "page-intro" },
-        el("p", { class: "eyebrow", text: "Portfolio command center" }),
-        el("h1", { text: "Your portfolio" }),
-        el("p", { class: "lede", text: "Reports, repairs, tenants and conversations—organized across every property you manage." })),
+      el("div", { class: "page-intro" }, el("h1", { text: "Overview" })),
       stats,
       el("div", { class: "ov-grid" }, el("div", { class: "ov-col" }, plist, activity), el("div", { class: "ov-col" }, attention, messages, crew)));
   }
@@ -813,16 +810,16 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
 
   // ---------- properties ----------
   async function viewProperties(openNew) {
-    crumbs(["Properties"]);
+    crumbs(["Units"]);
     await loadProps(); renderNav("properties", _counts);
     const v = $("view");
     if (!S.props.length) {
-      rc(v, el("h1", { text: "Properties" }), el("div", { class: "card empty" }, icon("house", 40), el("strong", { text: "No properties yet" }),
-        el("span", { text: "Add a home, unit, warehouse or lot. Then upload a walkthrough video." }), el("div", { class: "row", style: { justifyContent: "center", marginTop: "14px" } }, el("button", { class: "btn btn-primary", onclick: () => openPropertyModal() }, icon("plus"), "New property"), sampleBtn())));
+      rc(v, el("div", { class: "page-intro" }, el("h1", { text: "Units" })), el("div", { class: "card empty" }, icon("house", 40), el("strong", { text: "No units yet" }),
+        el("span", { text: "Add your first unit, then assign residents and begin walkthroughs." }), el("div", { class: "row", style: { justifyContent: "center", marginTop: "14px" } }, el("button", { class: "btn btn-primary", onclick: () => openPropertyModal() }, icon("plus"), "Add unit"), sampleBtn())));
     } else {
       const q = (S.route.query.get("q") || $("search").value || "").trim();
       $("search").value = q;
-      rc(v, el("h1", { text: "Properties" }), el("p", { class: "lede", id: "propCount", text: `${S.props.length} propert${S.props.length === 1 ? "y" : "ies"}` }), el("div", { class: "props", id: "propGrid" }, S.props.map(propCard)));
+      rc(v, el("div", { class: "page-intro units-intro" }, el("h1", { text: "Units" }), el("span", { class: "count-meta", id: "propCount", text: String(S.props.length) })), el("div", { class: "props", id: "propGrid" }, S.props.map(propCard)));
       if (q) filterProps(q);
     }
     if (openNew) { history.replaceState(null, "", "#/properties"); openPropertyModal(); }
@@ -833,7 +830,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     q = (q || "").toLowerCase();
     const shown = S.props.filter((p) => !q || [p.name, p.address, p.unit, (p.tenant || {}).name, (p.landlord || {}).name].join(" ").toLowerCase().includes(q));
     rc(grid, shown.length ? shown.map(propCard) : [el("div", { class: "muted", style: { padding: "20px 0" }, text: `No properties match “${q}”.` })]);
-    if ($("propCount")) $("propCount").textContent = q ? `${shown.length} of ${S.props.length} matching “${q}”` : `${S.props.length} propert${S.props.length === 1 ? "y" : "ies"}`;
+    if ($("propCount")) $("propCount").textContent = q ? `${shown.length} of ${S.props.length}` : String(S.props.length);
   }
   function propCard(p) {
     const l = p.latest;
@@ -894,7 +891,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     const d = await api(`/api/estates/properties/${r.pid}`);
     const p = d.property, insps = d.inspections;
     await loadProps(); renderNav("properties", _counts);
-    crumbs(["Properties", "#/properties"], [p.name]);
+    crumbs(["Units", "#/properties"], [p.name]);
     actions(
       el("button", { class: "btn btn-secondary", onclick: () => openPropertyModal(p) }, "Edit"),
       el("button", { class: "btn btn-primary", onclick: () => openInspection(p, insps) }, icon("upload"), "New inspection"));
@@ -1240,7 +1237,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
           el("div", { class: "eyebrow", text: "Messages app" }),
           el("h2", { text: "Start the property iMessage" }),
           el("p", { class: "muted", text: `Create one real iMessage conversation for ${[ll.name || ll.phone, tn.name || tn.phone].filter(Boolean).join(" and ") || "the landlord and tenant"}. Mechus joins it to log repairs, photos, agreements, and reports.` }),
-          el("p", { class: "small muted", text: "After setup, everyone chats from Apple's Messages app—not from this dashboard." }),
+          el("p", { class: "small muted", text: "Keep tenant and landlord conversations in the Messages app. After setup, everyone chats there—not from this dashboard." }),
           !(ll.phone || tn.phone) ? el("p", { class: "small", style: { color: "var(--amber)" }, text: "Add at least one phone number in Details first." }) : null,
           !st.connected ? el("p", { class: "small", style: { color: "var(--amber)" }, text: "Connect Chert in Settings before creating the group." }) : null,
           el("div", { class: "row imessage-setup-actions" }, btn,
@@ -1360,6 +1357,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     const note = el("p", { class: "meeting-message", "aria-live": "polite" });
     const name = el("input", { class: "input", placeholder: "Joey Tribbiani", autocomplete: "off", required: "" });
     const phone = el("input", { class: "input", placeholder: "+1 555 123 4567", autocomplete: "off", inputmode: "tel", required: "" });
+    const mobilePlatform = el("select", { class: "input" },
+      el("option", { value: "auto", text: "Auto · works on any phone" }),
+      el("option", { value: "apple", text: "iPhone · FaceTime" }),
+      el("option", { value: "android", text: "Android · secure text link" }));
     const unit = el("input", { class: "input", placeholder: "The Nine · 4B", autocomplete: "off", required: "", list: "residentUnits" });
     const bed = el("input", { class: "input", placeholder: "Bed B", autocomplete: "off" });
     const term = el("input", { class: "input", placeholder: "Fall 2027", autocomplete: "off" });
@@ -1367,7 +1368,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     const add = el("button", { class: "btn btn-primary", type: "submit" }, "Add resident");
     const form = el("form", { class: "tenant-add" },
       el("label", { class: "field" }, el("span", { text: "Resident name" }), name),
-      el("label", { class: "field" }, el("span", { text: "Phone (FaceTime)" }), phone),
+      el("label", { class: "field" }, el("span", { text: "Mobile number or Apple ID" }), phone),
+      el("label", { class: "field" }, el("span", { text: "Phone type" }), mobilePlatform),
       el("label", { class: "field" }, el("span", { text: "Existing or new unit" }), unit, unitChoices),
       el("label", { class: "field" }, el("span", { text: "Bed / space" }), bed),
       el("label", { class: "field" }, el("span", { text: "Academic term" }), term), add);
@@ -1387,46 +1389,92 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     const checkBox = (t, mode, title, action) => {
       const c = t[mode];
       const [label, tone] = verdict(c, mode);
-      const btn = el("button", { class: "btn btn-sm " + (mode === "move_out" && !c ? "btn-primary" : "btn-secondary"), type: "button" }, icon("video", 14), c ? `${action} again` : action);
-      btn.disabled = !!(c && c.result === "in_progress");
-      btn.onclick = async () => {
-        busy(btn, true, "Calling…"); clear();
+      const residentPlatform = t.resident.mobile_platform || (String(t.resident.phone || "").includes("@") ? "apple" : "auto");
+      const callFaceTime = async (button) => {
+        busy(button, true, "Calling…"); clear();
         try {
           const d = await api(`/api/estates/properties/${t.id}/facetime`, { method: "POST", body: { role: "tenant", video: true, inspect_mode: mode, occupancy_id: (t.occupancy || {}).id || "" } });
           toast(`Tally is calling ${t.resident.name || "the resident"} on FaceTime.`);
           watchCall((d.call || {}).meeting_id, async (msg) => { fail(msg); await load(); });
           await load();
-        } catch (e) { fail(callFailure(e.message) || e.message); toast(e.message, "err"); busy(btn, false); }
+        } catch (e) { fail(callFailure(e.message) || e.message); toast(e.message, "err"); busy(button, false); }
       };
-      const browserBtn = el("button", { class: "btn btn-ghost btn-sm", type: "button" }, icon("link", 14), "Android / browser link");
-      browserBtn.onclick = async () => {
-        busy(browserBtn, true, "Creating…"); clear();
+      const createBrowserInvite = async (button, sendSms) => {
+        busy(button, true, sendSms ? "Texting…" : "Creating…"); clear();
         try {
-          const d = await api(`/api/estates/properties/${t.id}/walkthrough-link`, { method: "POST", body: { inspect_mode: mode, occupancy_id: (t.occupancy || {}).id || "" } });
+          const d = await api(`/api/estates/properties/${t.id}/walkthrough-link`, { method: "POST", body: { inspect_mode: mode, occupancy_id: (t.occupancy || {}).id || "", send_sms: sendSms } });
           const link = (d.walkthrough || {}).url || "";
           if (!link) throw new Error("The walkthrough link was not returned");
-          try { await navigator.clipboard.writeText(link); toast("Private browser link copied. It works once for 30 minutes."); }
-          catch { prompt("Copy this private walkthrough link:", link); }
+          if (sendSms && (d.delivery || {}).status !== "failed") {
+            toast(`Secure walkthrough link texted to ${t.resident.name || "the resident"}.`);
+          } else {
+            try { await navigator.clipboard.writeText(link); }
+            catch { prompt("Copy this private walkthrough link:", link); }
+            if (sendSms) {
+              const message = (d.delivery || {}).error || "The text could not be delivered";
+              fail(`${message}. The link was copied so you can send it manually.`);
+              toast("Text failed; private link copied instead.", "err");
+            } else toast("Private browser link copied. It works once for 30 minutes.");
+          }
         } catch (e) { fail(e.message); toast(e.message, "err"); }
-        finally { busy(browserBtn, false); }
+        finally { busy(button, false); }
       };
-      return el("div", { class: "tenant-check" }, el("h3", { text: title }),
+      const automaticIsFaceTime = (t.mobile_delivery || {}).channel
+        ? t.mobile_delivery.channel === "facetime"
+        : residentPlatform === "apple";
+      const btn = el("button", { class: "btn btn-sm " + (!c ? "btn-primary" : "btn-secondary"), type: "button" },
+        icon(automaticIsFaceTime ? "video" : "phone", 14), c ? `${action} again` : (automaticIsFaceTime ? action : "Text walkthrough link"));
+      btn.disabled = !!(c && c.result === "in_progress");
+      btn.onclick = () => automaticIsFaceTime ? callFaceTime(btn) : createBrowserInvite(btn, true);
+      const fallbackBtn = automaticIsFaceTime
+        ? el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Text a private link that works on iPhone or Android" }, icon("phone", 14), "Text link")
+        : el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Override automatic delivery and try FaceTime" }, icon("video", 14), "Try FaceTime");
+      fallbackBtn.onclick = () => automaticIsFaceTime ? createBrowserInvite(fallbackBtn, true) : callFaceTime(fallbackBtn);
+      const browserBtn = el("button", { class: "btn btn-ghost btn-sm", type: "button", title: "Copy a private one-time link for any mobile browser" }, icon("link", 14), "Copy link");
+      browserBtn.onclick = () => createBrowserInvite(browserBtn, false);
+      return el("div", { class: "tenant-check " + (tone || "pending") }, el("h3", { text: title }),
         el("div", { class: "row", style: { gap: "8px", flexWrap: "wrap" } }, el("span", { class: "tag " + tone, text: label }), c ? el("span", { class: "small muted", text: ago(c.at) }) : null),
         c && c.error ? el("div", { class: "call-error", role: "alert", text: callFailure(c.error) }) : null,
         c && (c.findings.length || c.not_shown.length) ? el("ul", { class: "tenant-detail" },
           c.findings.map((f) => el("li", null, el("b", { text: cap(f.severity || "low") + ": " }), `${f.issue}${f.surface ? " (" + f.surface + ")" : ""}`)),
           c.not_shown.map((a) => el("li", { text: "Not shown: " + a }))) : null,
-        el("div", { class: "row", style: { marginTop: "10px", gap: "8px", flexWrap: "wrap" } }, btn, browserBtn,
+        el("div", { class: "row", style: { marginTop: "10px", gap: "8px", flexWrap: "wrap" } }, btn, fallbackBtn, browserBtn,
           c && c.report_url ? el("a", { class: "btn btn-ghost btn-sm", href: c.report_url, target: "_blank", rel: "noopener" }, icon("doc", 14), "View report") : null));
     };
-    const tenantCard = (t) => el("section", { class: "card card-pad tenant-card" },
-      el("div", { class: "row", style: { gap: "12px", alignItems: "flex-start" } },
+    const tenantCard = (t) => {
+      const platformPicker = el("select", { class: "input", title: "How Tally should reach this resident", "aria-label": `Phone type for ${t.resident.name || "resident"}` },
+        el("option", { value: "auto", text: "Auto · secure text" }),
+        el("option", { value: "apple", text: "iPhone · FaceTime" }),
+        el("option", { value: "android", text: "Android · secure text" }));
+      platformPicker.value = t.resident.mobile_platform || (String(t.resident.phone || "").includes("@") ? "apple" : "auto");
+      platformPicker.disabled = !t.resident.id;
+      platformPicker.onchange = async () => {
+        const previous = t.resident.mobile_platform || "auto";
+        platformPicker.disabled = true;
+        try {
+          await api(`/api/estates/residents/${t.resident.id}`, { method: "PATCH", body: { mobile_platform: platformPicker.value } });
+          t.resident.mobile_platform = platformPicker.value;
+          toast("Resident phone type updated");
+          await load();
+        } catch (e) {
+          platformPicker.value = previous;
+          toast(e.message, "err");
+        } finally { platformPicker.disabled = false; }
+      };
+      return el("section", { class: "card card-pad tenant-card" },
+      el("div", { class: "resident-card-head" },
+        el("span", { class: "resident-avatar", text: initials(t.resident.name || "Resident") }),
         el("div", { class: "grow" }, el("h2", { text: t.resident.name || "Unnamed resident" }),
-          el("div", { class: "small muted", text: [t.unit, (t.occupancy || {}).bed_label, t.resident.phone || "no phone number"].filter(Boolean).join(" · ") })),
-        el("a", { class: "btn btn-ghost btn-sm", href: `#/p/${t.id}/details`, text: "Details" })),
+          el("div", { class: "resident-meta" },
+            el("span", { text: t.unit || "Unit not assigned" }),
+            (t.occupancy || {}).bed_label ? el("span", { text: (t.occupancy || {}).bed_label }) : null,
+            (t.occupancy || {}).academic_term ? el("span", { text: (t.occupancy || {}).academic_term }) : null,
+            el("span", { class: "resident-phone", text: t.resident.phone || "No phone number" }), platformPicker)),
+        el("a", { class: "btn btn-ghost btn-sm", href: `#/p/${t.id}/details`, text: "View unit" })),
       el("div", { class: "tenant-checks" },
         checkBox(t, "move_in", "Move-in check", "Start move-in check"),
         checkBox(t, "move_out", "Move-out check", "Start move-out check")));
+    };
 
     let live = false;
     async function load() {
@@ -1434,7 +1482,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
       try { rows = (await api("/api/estates/residents")).residents || []; }
       catch (e) { rc(list, el("div", { class: "card empty" }, el("span", { text: DEMO ? "Residents aren't part of the demo. Open the dashboard without ?demo." : e.message }))); return; }
       live = rows.some((t) => [t.move_in, t.move_out].some((c) => c && c.result === "in_progress"));
-      rc(list, rows.length ? rows.map(tenantCard) : el("div", { class: "card empty tenant-card" }, el("strong", { text: "No residents yet" }), el("span", { text: "Add one above, then start their move-out check." })));
+      rc(list, rows.length ? rows.map(tenantCard) : el("div", { class: "card empty tenant-card resident-empty" }, icon("users", 26), el("strong", { text: "No residents" }),
+        el("div", { class: "row", style: { justifyContent: "center", marginTop: "18px" } }, el("button", { class: "btn btn-primary", type: "button", onclick: () => addResident.click() }, icon("plus"), "Add resident"))));
     }
     form.onsubmit = async (event) => {
       event.preventDefault(); busy(add, true, "Adding…"); clear();
@@ -1442,18 +1491,29 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
         const existing = S.props.find((p) => p.name.trim().toLowerCase() === unit.value.trim().toLowerCase());
         const occupancy = { status: "active", bed_label: bed.value.trim(), academic_term: term.value.trim() };
         if (existing) {
-          await api(`/api/estates/properties/${existing.id}/residents`, { method: "POST", body: { name: name.value.trim(), phone: phone.value.trim(), occupancy } });
+          await api(`/api/estates/properties/${existing.id}/residents`, { method: "POST", body: { name: name.value.trim(), phone: phone.value.trim(), mobile_platform: mobilePlatform.value, occupancy } });
         } else {
-          await api("/api/estates/properties", { method: "POST", body: { name: unit.value.trim(), kind: "student_housing", tenant: { name: name.value.trim(), phone: phone.value.trim() }, occupancy } });
+          await api("/api/estates/properties", { method: "POST", body: { name: unit.value.trim(), kind: "student_housing", tenant: { name: name.value.trim(), phone: phone.value.trim(), mobile_platform: mobilePlatform.value }, occupancy } });
         }
-        form.reset(); toast("Resident added"); await loadProps(); await load();
+        form.reset(); formPanel.hidden = true; addResident.setAttribute("aria-expanded", "false"); toast("Resident added"); await loadProps(); await load();
       } catch (e) { fail(e.message); }
       finally { busy(add, false); }
     };
+    const addResident = el("button", { class: "btn btn-primary resident-add-trigger", type: "button", "aria-expanded": "false" }, icon("plus"), "Add resident");
+    const formPanel = el("section", { class: "card card-pad resident-add-panel", hidden: true },
+      el("div", { class: "resident-add-head" }, el("h2", { text: "Add resident" }),
+        el("button", { class: "btn btn-ghost btn-icon", type: "button", "aria-label": "Close resident form", onclick: () => { formPanel.hidden = true; addResident.setAttribute("aria-expanded", "false"); } }, icon("x"))),
+      form, note);
+    addResident.onclick = () => {
+      const opening = formPanel.hidden;
+      formPanel.hidden = !opening;
+      addResident.setAttribute("aria-expanded", String(opening));
+      if (opening) setTimeout(() => name.focus(), 0);
+    };
     rc($("view"),
-      el("div", null, el("h1", { text: "Residents" }),
-        el("p", { class: "muted", text: "Tally keeps each move-in baseline tied to the resident's occupancy, even when roommates share a unit." })),
-      el("div", { class: "card card-pad", style: { marginTop: "16px" } }, form, note), list);
+      el("div", { class: "page-intro resident-intro" },
+        el("h1", { text: "Residents" }), addResident),
+      formPanel, el("div", { class: "resident-list" }, list));
     await load();
     let n = 0;
     every(3000, () => { n += 1; if (live || n % 5 === 0) load(); });
@@ -1542,9 +1602,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
 
     rc(v,
       el("div", { class: "page-intro meeting-intro" },
-        el("div", null, el("div", { class: "eyebrow", text: "Meeting operations" }),
-          el("h1", { text: "Meetings" }),
-          el("p", { class: "lede", text: "Run calls and keep the useful parts connected to the properties you manage." }))),
+        el("h1", { text: "Meetings" })),
       el("div", { class: "meeting-layout" },
         el("div", { class: "meeting-main" }, form, liveCard),
         el("div", { class: "meeting-side" }, recentCard, helpCard)));
@@ -1676,7 +1734,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
   async function viewInspections() {
     crumbs(["Inspections"]);
     const rows = await allInspections();
-    rc($("view"), el("h1", { text: "Inspections" }), el("p", { class: "lede", text: "Every walkthrough across your properties." }), inspTable(rows, "No inspections yet"));
+    rc($("view"), el("div", { class: "page-intro" }, el("h1", { text: "Inspections" })), inspTable(rows, "No inspections yet"));
     if (rows.some((i) => i.status === "processing")) every(3000, () => route());
   }
   async function viewReports() {
@@ -1725,8 +1783,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
         el("a", { class: "btn btn-secondary btn-sm", href: `#/p/${p.id}/messages` }, p.chat_id ? "Manage" : "Set up")));
     }
     rc(v,
-      el("div", { class: "page-intro" }, el("div", { class: "eyebrow", text: "Apple Messages" }), el("h1", { text: "iMessage" }),
-        el("p", { class: "lede", text: "Keep tenant and landlord conversations in the Messages app. Mechus connects each property group to reports, repairs, and the dashboard timeline." })),
+      el("div", { class: "page-intro" }, el("h1", { text: "iMessage" })),
       el("section", { class: "card imessage-directory-head" },
         el("div", null, el("h2", { text: "Your property conversations" }), el("p", { class: "muted", text: "Open Messages to chat. Use this page only to set up groups and check that activity is syncing." })),
         el("a", { class: "btn btn-primary", href: "sms:" }, icon("chat", 15), "Open Messages")),
@@ -1752,7 +1809,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     const keyIn = el("input", { class: "input", type: "password", placeholder: "Server API key (if enabled)", value: store.get("key", "") });
     keyIn.onchange = () => { store.set("key", keyIn.value.trim()); toast("Saved"); loadStatus(); };
     const code = (t) => el("code", { text: t });
-    rc($("view"), el("h1", { text: "Settings" }), el("p", { class: "lede", text: "Connections and defaults. Secrets live in the server's .env, never in the browser." }),
+    rc($("view"), el("div", { class: "page-intro" }, el("h1", { text: "Settings" })),
       el("div", { class: "two", style: { marginTop: 0 } },
         el("div", { class: "card card-pad" }, el("h2", { text: "Chert · iMessage", style: { fontSize: "21px", marginBottom: "8px" } }),
           el("div", { class: "checks" },
@@ -1772,6 +1829,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
               ok(!!st.elevenlabs, "ElevenLabs (Scribe transcripts + voice summaries)", st.elevenlabs ? "Connected" : "Add an ElevenLabs API key and voice id"))),
           el("div", { class: "card card-pad" }, el("h2", { text: "FaceTime (Chert + LiveKit)", style: { fontSize: "21px", marginBottom: "8px" } }),
             el("div", { class: "checks" }, (st.facetime_missing || []).length ? (st.facetime_missing || []).map((k) => ok(false, k)) : [ok(true, "Configured", "Outbound calls need the Mechus LiveKit agent running in the room")])),
+          el("div", { class: "card card-pad" }, el("h2", { text: "Android + universal links (Twilio SMS)", style: { fontSize: "21px", marginBottom: "8px" } }),
+            el("div", { class: "checks" }, ok(!!st.sms_configured, st.sms_configured ? "Configured" : "SMS credentials needed",
+              st.sms_configured ? "Secure walkthrough links can be texted to Android or iPhone" : "Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and a sender number or Messaging Service SID"))),
           el("div", { class: "card card-pad stack" }, el("h2", { text: "Dashboard", style: { fontSize: "21px" } }),
             el("label", { class: "field" }, el("span", { text: "API key" }), keyIn),
             el("div", { class: "row" }, el("a", { class: "btn btn-secondary", href: "#/meetings" }, "Meetings"), el("a", { class: "btn btn-secondary", href: "?demo#/overview" }, "Open demo data"), sampleBtn())))),
@@ -1873,14 +1933,14 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     // Tenants + call reports for the hosted demo (no backend, nothing is dialed).
     const demoCheck = (result, findings, notShown) => ({ meeting_id: "demo-check", mode: "move_out", at: Date.now() / 1000 - 5400, call_status: "stopped", result, error: "", current: "Tour complete", rooms: [], not_shown: notShown, findings, report_url: "" });
     if (path === "/api/estates/residents") return { residents: [
-      { id: "p_demo", unit: "Harbor Lofts 4B", address: "", resident: { name: "Penelope Reyes", phone: "+15125550102" }, occupancy: { id: "o_demo_1", bed_label: "Bed A" }, move_in: null, history: 1,
+      { id: "p_demo", unit: "Harbor Lofts 4B", address: "", resident: { id: "n_demo_1", name: "Penelope Reyes", phone: "+15125550102", mobile_platform: "apple" }, occupancy: { id: "o_demo_1", bed_label: "Bed A" }, move_in: null, history: 1,
         move_out: demoCheck("needs_review", [{ severity: "high", issue: "hole in the bedroom door", surface: "door" }, { severity: "medium", issue: "burn mark on the kitchen counter", surface: "counter" }], ["bathroom: tub or shower"]) },
-      { id: "p_demo2", unit: "Ithaca Court 2A", address: "", resident: { name: "Joey Tribbiani", phone: "+15125550103" }, occupancy: { id: "o_demo_2", bed_label: "Bed B" }, move_in: null, history: 1, move_out: demoCheck("passed", [], []) },
-      { id: "p_demo3", unit: "Ithaca Court 5C", address: "", resident: { name: "Telemachus Odys", phone: "+15125550104" }, occupancy: { id: "o_demo_3", bed_label: "Bed A" }, move_in: null, history: 0, move_out: null }] };
+      { id: "p_demo2", unit: "Ithaca Court 2A", address: "", resident: { id: "n_demo_2", name: "Joey Tribbiani", phone: "+15125550103", mobile_platform: "android" }, occupancy: { id: "o_demo_2", bed_label: "Bed B" }, move_in: null, history: 1, move_out: demoCheck("passed", [], []) },
+      { id: "p_demo3", unit: "Ithaca Court 5C", address: "", resident: { id: "n_demo_3", name: "Telemachus Odys", phone: "+15125550104", mobile_platform: "auto" }, occupancy: { id: "o_demo_3", bed_label: "Bed A" }, move_in: null, history: 0, move_out: null }] };
     if (path === "/api/estates/checks") return { reports: [
       { meeting_id: "demo-1", mode: "move_out", at: Date.now() / 1000 - 5400, result: "needs_review", report_url: "#/reports", headline: "Penelope Reyes's move-out check at Harbor Lofts 4B needs your review: 2 issues found.", counts: { areas: 12, ok: 9, issues: 2, not_shown: 1, not_reached: 0 }, property: { id: "p_demo", name: "Harbor Lofts 4B" }, tenant: "Penelope Reyes", landlord_phone: "" },
       { meeting_id: "demo-2", mode: "move_out", at: Date.now() / 1000 - 90000, result: "passed", report_url: "#/reports", headline: "Joey Tribbiani passed the move-out check at Ithaca Court 2A.", counts: { areas: 12, ok: 12, issues: 0, not_shown: 0, not_reached: 0 }, property: { id: "p_demo2", name: "Ithaca Court 2A" }, tenant: "Joey Tribbiani", landlord_phone: "" }] };
-    if (path === "/api/estates/status") return { connected: true, tenant: "mechus-demo", line_phone: "+15125550100", line_id: true, webhook_secret: true, last_webhook: { at: Date.now() / 1000 - 1800 }, ai_mode: "live", elevenlabs: true, facetime_missing: [], webhook_path: "/webhooks/chert", public_base_url: "https://mechus.example" };
+    if (path === "/api/estates/status") return { connected: true, tenant: "mechus-demo", line_phone: "+15125550100", line_id: true, webhook_secret: true, last_webhook: { at: Date.now() / 1000 - 1800 }, ai_mode: "live", elevenlabs: true, facetime_missing: [], sms_configured: true, webhook_path: "/webhooks/chert", public_base_url: "https://mechus.example" };
     if (path === "/api/estates/overview") return { kpis: { properties: 2, open_issues: 1, pending_review: 1, chargeable_low: 350, chargeable_high: 1120, properties_trend: 100, chargeable_trend: -36.8 },
       activity: Array.from({ length: 30 }, (_, i) => ({ day_offset: i, events: [3, 6, 2, 9, 4, 3, 5][i % 7], findings: i === 1 ? 6 : 0 })),
       people: [{ name: "Penelope Reyes", role: "tenant", property_id: "p_demo", property: "Harbor Lofts 4B" }, { name: "Odie Laertes", role: "landlord", property_id: "p_demo", property: "Harbor Lofts 4B" }, { name: "Telemachus Plumbing", role: "contractor", property_id: "p_demo", property: "Harbor Lofts 4B" }, { name: "Scheria Logistics", role: "tenant", property_id: "p_demo2", property: "Eastside Warehouse" }],
@@ -1899,7 +1959,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     if ((x = path.match(/^\/api\/estates\/inspections\/([^/]+)$/))) return { inspection: D.insps[x[1]] };
     if ((x = path.match(/^\/api\/estates\/inspections\/([^/]+)\/findings\/([^/]+)$/))) { const i = D.insps[x[1]]; const f = i.findings.find((q) => q.id === x[2]); Object.assign(f, opts.body.review ? { review: opts.body.review } : {}); if (opts.body.cost_low != null) f.cost = { ...f.cost, low: opts.body.cost_low, high: opts.body.cost_high, chargeable: true, basis: "Edited by landlord" }; i.totals.pending_review = i.findings.filter((q) => q.review === "pending").length; return { inspection: i }; }
     if ((x = path.match(/^\/api\/estates\/properties\/([^/]+)\/messages$/))) { const t = opts.body ? opts.body.text : (opts.form && opts.form.get("text")) || "Photo"; D.events[x[1]].push({ id: "e" + Math.random(), kind: "message", direction: "out", actor: "Mechus", text: t, ts: Date.now() / 1000, message_id: "m" + Math.random(), tapbacks: [] }); return { event: {} }; }
-    if (path.endsWith("/walkthrough-link")) return { walkthrough: { url: "https://tally.example/walkthrough/demo", meeting_id: "demo-browser-call" } };
+    if ((x = path.match(/^\/api\/estates\/residents\/([^/]+)$/)) && m === "PATCH") return { resident: { id: x[1], mobile_platform: opts.body.mobile_platform } };
+    if (path.endsWith("/walkthrough-link")) return { walkthrough: { url: "https://tally.example/walkthrough/demo", meeting_id: "demo-browser-call" }, delivery: opts.body && opts.body.send_sms ? { provider: "twilio", status: "queued" } : undefined };
     if (path.endsWith("/react") || path.endsWith("/typing") || path.endsWith("/send") || path.endsWith("/voice-note") || path.endsWith("/direct") || path.endsWith("/facetime") || path.endsWith("/group") || path === "/api/estates/test-send" || path.endsWith("/edit")) return { ok: true };
     if (path === "/api/estates/reports") return { reports: Object.values(D.insps).map((i) => ({ ...card(i), property: { id: "p_demo", name: "Harbor Lofts 4B" }, disputes: 0 })),
       recurring: [{ property_id: "p_demo", property: "Harbor Lofts 4B", room: "Bathroom", item: "tub tile", count: 2, hits: [{ category: "defect" }, { category: "pre_existing" }] }] };

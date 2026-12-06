@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; connect-src 'self' wss: https:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; connect-src 'self' wss: https:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:">
   <title>Tally walkthrough</title>
   <style>
     :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif; }
@@ -23,12 +23,20 @@
     .empty span { color: #b8c8c0; line-height: 1.5; }
     .status { min-height: 22px; text-align: center; color: #b8c8c0; font-size: 14px; }
     .controls { display: grid; gap: 12px; }
+    .active-controls { display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .active-controls button { min-width: 0; }
     button { min-height: 58px; border: 0; border-radius: 18px; font: inherit; font-weight: 800; font-size: 16px; cursor: pointer; }
     #join { background: #d9ff58; color: #102000; }
-    #leave { background: #f3eee2; color: #261d14; display: none; }
-    #flip { background: #183126; color: #fff; border: 1px solid #315846; display: none; }
+    #leave { background: #f3eee2; color: #261d14; grid-column: 1 / -1; }
+    #flip, #mic, #camera, #sound { background: #183126; color: #fff; border: 1px solid #315846; }
+    #sound { display: none; grid-column: 1 / -1; background: #d9ff58; color: #102000; }
+    button[aria-pressed="false"] { background: #422820 !important; border-color: #84513f !important; }
     button:disabled { opacity: .55; cursor: wait; }
     .fine { margin: 0; text-align: center; color: #789185; font-size: 12px; line-height: 1.4; }
+    @media (min-width: 700px) {
+      main { width: min(720px, 100%); margin: 0 auto; }
+      .stage { min-height: 64svh; }
+    }
   </style>
 </head>
 <body>
@@ -40,116 +48,16 @@
   <section class="controls">
     <div class="status" id="status" aria-live="polite">Ready when you are</div>
     <button id="join">Start walkthrough</button>
-    <button id="flip">Switch camera</button>
-    <button id="leave">End walkthrough</button>
+    <div class="active-controls" id="active-controls">
+      <button id="sound">Enable sound</button>
+      <button id="mic" aria-pressed="true">Mute microphone</button>
+      <button id="camera" aria-pressed="true">Turn camera off</button>
+      <button id="flip">Switch camera</button>
+      <button id="leave">End walkthrough</button>
+    </div>
     <p class="fine">This link works once and expires automatically. Photos and findings are attached only to your occupancy.</p>
   </section>
 </main>
-<script type="module">
-  import { Room, RoomEvent, Track } from "https://cdn.jsdelivr.net/npm/livekit-client@2.11.3/+esm";
-
-  const joinButton = document.querySelector("#join");
-  const leaveButton = document.querySelector("#leave");
-  const flipButton = document.querySelector("#flip");
-  const status = document.querySelector("#status");
-  const stage = document.querySelector("#stage");
-  const empty = document.querySelector("#empty");
-  const token = location.pathname.split("/").filter(Boolean).pop();
-  let room = null;
-  let connection = null;
-  let facingMode = "environment";
-
-  function showTrack(track, publication) {
-    if (track.kind === Track.Kind.Audio) {
-      const audio = track.attach();
-      audio.autoplay = true;
-      stage.append(audio);
-      return;
-    }
-    if (track.kind === Track.Kind.Video) {
-      const video = track.attach();
-      video.className = "remote";
-      video.playsInline = true;
-      video.autoplay = true;
-      video.dataset.sid = publication.trackSid || "remote";
-      stage.append(video);
-    }
-  }
-
-  async function join() {
-    joinButton.disabled = true;
-    status.textContent = "Checking camera and microphone…";
-    try {
-      const permissionProbe = await navigator.mediaDevices.getUserMedia({ audio: true, video: { facingMode } });
-      permissionProbe.getTracks().forEach((track) => track.stop());
-      if (!connection) {
-        status.textContent = "Opening your private room…";
-        const response = await fetch(`/api/estates/walkthrough/${encodeURIComponent(token)}/join`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: "{}",
-        });
-        const data = await response.json();
-        if (!response.ok || !data.success) throw new Error(data.error || "This link could not be opened");
-        connection = data.connection;
-      }
-      room = new Room({ adaptiveStream: true, dynacast: true });
-      room.on(RoomEvent.TrackSubscribed, showTrack);
-      room.on(RoomEvent.Disconnected, () => finish("Walkthrough ended"));
-      await room.connect(connection.url, connection.token);
-      await room.startAudio();
-      await room.localParticipant.setMicrophoneEnabled(true);
-      await room.localParticipant.setCameraEnabled(true, { facingMode });
-      const camera = room.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
-      if (camera) {
-        const preview = camera.attach();
-        preview.className = "local";
-        preview.muted = true;
-        preview.playsInline = true;
-        stage.prepend(preview);
-      }
-      empty.hidden = true;
-      joinButton.style.display = "none";
-      leaveButton.style.display = "block";
-      flipButton.style.display = "block";
-      status.textContent = "Connected — follow Tally’s voice";
-    } catch (error) {
-      status.textContent = error?.message || "Could not join the walkthrough";
-      if (room) await room.disconnect().catch(() => {});
-      room = null;
-      const fatal = /expired|already been used|revoked|not found/i.test(String(error?.message || ""));
-      joinButton.style.display = fatal ? "none" : "block";
-      joinButton.textContent = "Try again";
-      joinButton.disabled = false;
-    }
-  }
-
-  function finish(message) {
-    status.textContent = message;
-    leaveButton.style.display = "none";
-    flipButton.style.display = "none";
-    room = null;
-  }
-
-  joinButton.addEventListener("click", join);
-  leaveButton.addEventListener("click", async () => {
-    const activeRoom = room;
-    connection = null;
-    finish("Walkthrough ended — you can close this page");
-    if (activeRoom) await activeRoom.disconnect();
-  });
-  flipButton.addEventListener("click", async () => {
-    if (!room) return;
-    flipButton.disabled = true;
-    facingMode = facingMode === "environment" ? "user" : "environment";
-    try {
-      await room.localParticipant.setCameraEnabled(false);
-      await room.localParticipant.setCameraEnabled(true, { facingMode });
-    } finally {
-      flipButton.disabled = false;
-    }
-  });
-  addEventListener("pagehide", () => { if (room) room.disconnect(); });
-</script>
+<script type="module" src="/static/js/walkthrough.js"></script>
 </body>
 </html>

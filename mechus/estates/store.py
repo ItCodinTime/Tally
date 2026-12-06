@@ -41,6 +41,7 @@ SEVERITIES = ("minor", "moderate", "major")
 REVIEW_STATES = ("pending", "confirmed", "dismissed")
 OCCUPANCY_STATUSES = ("future", "active", "notice", "ended")
 RESPONSIBILITY_SCOPES = ("undetermined", "resident", "shared", "property", "not_chargeable")
+MOBILE_PLATFORMS = ("auto", "apple", "android")
 
 STAGES = (
     ("ingest", "Reading your footage"),
@@ -112,10 +113,37 @@ def _read_json(path: Path) -> Any:
 
 def _clean_contact(value: Any) -> dict[str, str]:
     if not isinstance(value, dict):
-        return {"name": "", "phone": "", "language": "en"}
+        return {"name": "", "phone": "", "language": "en", "mobile_platform": "auto"}
     phone = re.sub(r"[^\d+@a-zA-Z._-]", "", str(value.get("phone") or ""))[:64]
     lang = str(value.get("language") or "en").strip().lower()[:8] or "en"
-    return {"name": str(value.get("name") or "").strip()[:80], "phone": phone, "language": lang}
+    platform = str(value.get("mobile_platform") or "auto").strip().lower()
+    if platform not in MOBILE_PLATFORMS:
+        raise ValueError(f"mobile_platform must be one of {', '.join(MOBILE_PLATFORMS)}")
+    if platform == "auto" and "@" in phone:
+        platform = "apple"
+    return {
+        "name": str(value.get("name") or "").strip()[:80],
+        "phone": phone,
+        "language": lang,
+        "mobile_platform": platform,
+    }
+
+
+def mobile_delivery(contact: dict[str, Any] | None) -> dict[str, str]:
+    """Choose a full-capability mobile channel without guessing from a number.
+
+    Apple-ID email is a deterministic FaceTime signal.  A saved platform choice
+    is authoritative.  Otherwise SMS is the universal fallback because the
+    browser walkthrough works on both Android and iPhone.
+    """
+    value = contact if isinstance(contact, dict) else {}
+    phone = str(value.get("phone") or "").strip()
+    platform = str(value.get("mobile_platform") or "auto").strip().lower()
+    if platform == "apple" or (platform == "auto" and "@" in phone):
+        return {"platform": "apple", "channel": "facetime", "reason": "saved" if platform == "apple" else "apple_id"}
+    if platform == "android":
+        return {"platform": "android", "channel": "sms", "reason": "saved"}
+    return {"platform": "unknown", "channel": "sms", "reason": "universal_fallback"}
 
 
 def _clean_date(value: Any, field: str) -> str:
@@ -198,7 +226,10 @@ def patch_property(pid: str, data: dict[str, Any]) -> dict[str, Any]:
                 p[key] = str(data[key] or "").strip()[:200]
         for key in ("landlord", "tenant"):
             if key in data:
-                p[key] = _clean_contact(data[key])
+                contact = _clean_contact(data[key])
+                if isinstance(data[key], dict) and "mobile_platform" not in data[key]:
+                    contact["mobile_platform"] = str((p.get(key) or {}).get("mobile_platform") or "auto")
+                p[key] = contact
     prop = update_property(pid, apply)
     if "tenant" in data:
         active = list_occupancies(pid, active_only=True)
@@ -206,6 +237,8 @@ def patch_property(pid: str, data: dict[str, Any]) -> dict[str, Any]:
         resident = get_resident(str((occupancy or {}).get("resident_id") or ""))
         if resident is not None:
             contact = _clean_contact(data["tenant"])
+            if isinstance(data["tenant"], dict) and "mobile_platform" not in data["tenant"]:
+                contact["mobile_platform"] = str(resident.get("mobile_platform") or "auto")
             resident.update(contact, updated_at=now())
             _atomic_write_json(_resident_path(resident["id"]), resident)
         elif (prop.get("tenant") or {}).get("name") or (prop.get("tenant") or {}).get("phone"):
@@ -254,6 +287,23 @@ def get_resident(rid: str) -> dict[str, Any] | None:
         return None
     value = _read_json(_resident_path(rid))
     return value if isinstance(value, dict) else None
+
+
+def patch_resident(rid: str, data: dict[str, Any]) -> dict[str, Any]:
+    with _lock:
+        resident = get_resident(rid)
+        if resident is None:
+            raise KeyError(rid)
+        contact = _clean_contact({**resident, **data})
+        if not contact["name"] and not contact["phone"]:
+            raise ValueError("Resident name or phone is required")
+        resident.update(contact)
+        for key, limit in (("email", 190), ("student_id", 80)):
+            if key in data:
+                resident[key] = str(data.get(key) or "").strip()[:limit]
+        resident["updated_at"] = now()
+        _atomic_write_json(_resident_path(rid), resident)
+        return resident
 
 
 def list_residents(pid: str) -> list[dict[str, Any]]:

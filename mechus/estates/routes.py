@@ -16,7 +16,7 @@ from flask import Blueprint, Response, current_app, jsonify, redirect, request, 
 
 from mechus.chert.client import ChertError, REACTIONS
 from mechus.chert.webhooks import EventDeduper, InboundMessage, InboundReaction, parse_event, verify_signature
-from mechus.estates import ai, costs, media, messaging, outbox, pipeline, sample, store
+from mechus.estates import ai, costs, media, messaging, outbox, pipeline, sample, sms, store
 
 log = logging.getLogger(__name__)
 
@@ -104,6 +104,7 @@ def page_walkthrough(token: str):
     resp = send_from_directory(_STATIC, "walkthrough.html")
     resp.headers["Cache-Control"] = "no-store, private"
     resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Permissions-Policy"] = "camera=(self), microphone=(self)"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     return resp
 
@@ -266,11 +267,13 @@ def _resident_rows() -> list[dict[str, Any]]:
             occupancies = [None]
         for occupancy in occupancies:
             resident = store.get_resident(occupancy["resident_id"]) if occupancy else None
+            contact = resident or p.get("tenant") or {}
             occupancy_checks = [c for c in checks if not occupancy or c.get("occupancy_id") in ("", occupancy["id"])]
             rows.append({
                 "id": p["id"], "unit": p.get("name") or "", "address": p.get("address") or "",
                 "community": p.get("community") or "", "building": p.get("building") or "",
                 "tenant": resident or p.get("tenant") or {}, "resident": resident or p.get("tenant") or {},
+                "mobile_delivery": store.mobile_delivery(contact),
                 "occupancy": occupancy,
                 "move_in": next((c for c in occupancy_checks if c["mode"] == "move_in"), None),
                 "move_out": next((c for c in occupancy_checks if c["mode"] == "move_out"), None),
@@ -315,6 +318,7 @@ def status():
     s["facetime_missing"] = facetime.missing_config()
     s["webhook_path"] = "/webhooks/chert"
     s["public_base_url"] = os.getenv("MECHUS_PUBLIC_BASE_URL", "")
+    s["sms_configured"] = sms.configured()
     return s
 
 
@@ -493,6 +497,16 @@ def add_resident(pid: str):
     occupancy_data = data.get("occupancy") if isinstance(data.get("occupancy"), dict) else {}
     occupancy = store.create_occupancy(pid, {**occupancy_data, "resident_id": resident["id"]})
     return {"resident": resident, "occupancy": occupancy}
+
+
+@bp.patch("/api/estates/residents/<rid>")
+@api
+def patch_resident(rid: str):
+    data = _body()
+    phone = str(data.get("phone") or "").strip() if "phone" in data else ""
+    if phone and not messaging.valid_handle(phone):
+        raise ValueError("Resident phone must be a full number like +15551234567 (or an Apple ID email)")
+    return {"resident": store.patch_resident(rid, data)}
 
 
 @bp.get("/api/estates/properties/<pid>/occupancies")
@@ -947,6 +961,7 @@ def create_walkthrough_link(pid: str):
     if prop is None:
         raise KeyError(pid)
     d = _body()
+    send_sms = bool(d.get("send_sms"))
     mode = str(d.get("inspect_mode") or "move_in").strip().lower().replace("-", "_")
     if mode not in ("move_in", "move_out"):
         raise ValueError("inspect_mode must be move_in or move_out")
@@ -960,6 +975,14 @@ def create_walkthrough_link(pid: str):
     if occupancy is None or occupancy.get("property_id") != pid:
         raise ValueError("occupancy_id must belong to this property")
     resident = store.get_resident(str(occupancy.get("resident_id") or "")) or {}
+    sms_phone = ""
+    if send_sms:
+        if not sms.configured():
+            raise RuntimeError(
+                "Android text delivery is not configured: set TWILIO_ACCOUNT_SID, "
+                "TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER or TWILIO_MESSAGING_SERVICE_SID"
+            )
+        sms_phone = sms.normalize_phone(str(resident.get("phone") or ""))
 
     cfg = ChertConfig.from_env()
     livekit_missing = [
@@ -1003,16 +1026,40 @@ def create_walkthrough_link(pid: str):
         if re.fullmatch(r"[A-Za-z0-9.-]+(?::\d{1,5})?", forwarded_host):
             public_base = "https://" + forwarded_host
     public_base = public_base or request.url_root.rstrip("/")
-    return {
-        "walkthrough": {
-            "url": public_base + "/walkthrough/" + token,
-            "meeting_id": meeting_id,
-            "occupancy_id": occupancy_id,
-            "inspect_mode": mode,
-            "expires_at": invite["expires_at"],
-            "status_url": f"/api/status?meeting_id={meeting_id}",
-        }
+    walkthrough = {
+        "url": public_base + "/walkthrough/" + token,
+        "meeting_id": meeting_id,
+        "occupancy_id": occupancy_id,
+        "inspect_mode": mode,
+        "expires_at": invite["expires_at"],
+        "status_url": f"/api/status?meeting_id={meeting_id}",
     }
+    result: dict[str, Any] = {"walkthrough": walkthrough}
+    if send_sms:
+        first_name = str(resident.get("name") or "there").strip().split()[0]
+        message = (
+            f"Hi {first_name}, Tally is ready for your {mode.replace('_', '-')} walkthrough. "
+            f"Open this private link within 30 minutes: {walkthrough['url']}"
+        )
+        try:
+            delivery = sms.send(sms_phone, message)
+            store.append_event(pid, {
+                "kind": "walkthrough_invite_sms", "direction": "out", "actor": "Tally",
+                "text": f"Texted private {mode.replace('_', '-')} walkthrough link",
+                "meeting_id": meeting_id, "occupancy_id": occupancy_id,
+                "message_id": delivery["message_id"], "delivery": delivery["status"],
+            })
+            result["delivery"] = delivery
+        except sms.SmsDeliveryError as exc:
+            log.warning("walkthrough SMS failed for %s: %s", meeting_id, exc)
+            store.append_event(pid, {
+                "kind": "walkthrough_invite_sms", "direction": "out", "actor": "Tally",
+                "text": f"Could not text private {mode.replace('_', '-')} walkthrough link",
+                "meeting_id": meeting_id, "occupancy_id": occupancy_id,
+                "delivery": "failed", "error": str(exc),
+            })
+            result["delivery"] = {"provider": "twilio", "status": "failed", "error": str(exc)}
+    return result
 
 
 @bp.post("/api/estates/walkthrough/<token>/join")
@@ -1044,9 +1091,16 @@ def join_walkthrough(token: str):
     api_key = (os.getenv("MECHUS_API_KEY") or "").strip()
     if api_key:
         internal_headers["X-API-Key"] = api_key
-    started = current_app.test_client().post("/api/join-meeting", json=payload, headers=internal_headers)
+    try:
+        started = current_app.test_client().post("/api/join-meeting", json=payload, headers=internal_headers)
+    except Exception as exc:
+        walkthrough_invites.release(token, consumed_at=float(invite["consumed_at"]))
+        raise RuntimeError("Could not start the browser walkthrough") from exc
     started_data = started.get_json(silent=True) or {}
     if started.status_code >= 400:
+        # Transient worker startup failures are retryable.  Do not burn the
+        # one-time invite when no worker was actually created.
+        walkthrough_invites.release(token, consumed_at=float(invite["consumed_at"]))
         raise RuntimeError(str(started_data.get("error") or "Could not start the browser walkthrough"))
     store.append_event(str(invite["property_id"]), {
         "kind": "livekit_walkthrough",

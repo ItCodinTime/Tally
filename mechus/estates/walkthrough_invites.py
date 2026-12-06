@@ -107,6 +107,30 @@ def consume(token: str, *, at: float | None = None) -> dict[str, Any]:
         return dict(record)
 
 
+def release(token: str, *, consumed_at: float) -> bool:
+    """Release this caller's claim when the walkthrough worker did not start.
+
+    ``consumed_at`` is a compare-and-set value: a stale failing request cannot
+    release a newer successful claim.  The claim file remains in place until
+    after the record is updated, so another process never observes a partially
+    released invite as available.
+    """
+    with _lock:
+        record = inspect(token)
+        if record is None or record.get("revoked_at"):
+            return False
+        claimed_at = float(record.get("consumed_at") or 0)
+        if not claimed_at or claimed_at != float(consumed_at):
+            return False
+        record["consumed_at"] = None
+        store._atomic_write_json(_path_for(token), record)
+        try:
+            _claim_path_for(token).unlink()
+        except FileNotFoundError:
+            pass
+        return True
+
+
 def revoke(token: str) -> bool:
     with _lock:
         record = inspect(token)

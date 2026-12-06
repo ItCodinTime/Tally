@@ -50,6 +50,13 @@ link. The URL token is stored only as a SHA-256 digest and exchanged once for a
 the resident device. This is a controlled fallback for Android, an unverified
 FaceTime recipient, or a failed iPhone call—not an authentication bypass.
 
+Residents have an `auto`, `apple`, or `android` mobile-delivery preference. Apple
+ID contacts and residents marked `apple` use FaceTime; Android and unknown phone
+numbers use a Twilio SMS link because the browser walkthrough preserves camera,
+microphone, voice, and evidence capture on either platform. Configure
+`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and either `TWILIO_FROM_NUMBER` or
+`TWILIO_MESSAGING_SERVICE_SID` to enable text delivery.
+
 AI findings begin with responsibility `undetermined`. Pre-existing damage and
 normal wear begin as `not_chargeable`. Assigning an individual resident, shared
 responsibility, or property responsibility is an explicit human review action.
