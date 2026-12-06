@@ -179,6 +179,12 @@ from mechus.estates.routes import register as _register_estates  # noqa: E402
 
 _register_estates(app)
 
+# Cross-cutting production controls: request IDs, security headers, metrics,
+# public-route rate limits, and storage/config readiness checks.
+from mechus import operations as _operations  # noqa: E402
+
+_operations.register(app)
+
 # Optional API key for production. Set MECHUS_API_KEY; clients send X-API-Key or Authorization: Bearer <key>.
 _API_KEY = os.getenv("MECHUS_API_KEY", "").strip() or None
 
@@ -899,7 +905,7 @@ def _require_api_key():
     """If MECHUS_API_KEY is set, require it on all routes except /health and /ready."""
     if not _API_KEY:
         return None
-    if request.path in ("/health", "/ready", "/callback", "/", "/dashboard", "/meetings", "/welcome", "/api/waitlist", "/favicon.ico"):
+    if request.path in ("/health", "/ready", "/metrics", "/callback", "/", "/dashboard", "/meetings", "/welcome", "/api/waitlist", "/favicon.ico"):
         # The dashboard pages are public; they send the key on every API call.
         return None
     if request.path.startswith("/static/"):
@@ -2175,7 +2181,8 @@ def health():
 @app.route("/ready", methods=["GET"])
 def ready():
     """Readiness: can accept traffic (for load balancers / K8s)."""
-    return jsonify({"status": "ready", "service": "mechus-api"})
+    payload, status_code = _operations.readiness()
+    return jsonify(payload), status_code
 
 
 _STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")

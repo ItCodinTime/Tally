@@ -24,6 +24,9 @@ services:
       # Use default audio devices in container; host .env often has "BlackHole 2ch" which does not exist in Linux.
       - MECHUS_INPUT_DEVICE=
       - MECHUS_OUTPUT_DEVICE=
+      - MECHUS_ESTATES_DIR=/app/mechus_notes/estates
+    volumes:
+      - mechus-data:/app/mechus_notes
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')"]
@@ -31,3 +34,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+volumes:
+  mechus-data:

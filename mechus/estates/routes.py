@@ -7,8 +7,10 @@ import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -16,13 +18,26 @@ from flask import Blueprint, Response, current_app, jsonify, redirect, request, 
 
 from mechus.chert.client import ChertError, REACTIONS
 from mechus.chert.webhooks import EventDeduper, InboundMessage, InboundReaction, parse_event, verify_signature
-from mechus.estates import ai, costs, media, messaging, outbox, pipeline, sample, sms, store
+from mechus.estates import ai, costs, evidence, evidence_pdf, media, messaging, outbox, pipeline, sample, sms, store
 
 log = logging.getLogger(__name__)
 
 bp = Blueprint("estates", __name__)
 _STATIC = Path(__file__).resolve().parent.parent / "static"
-MAX_UPLOAD_BYTES = 2 * 1024 ** 3
+def _upload_limit(name: str, default_mb: int, maximum_mb: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default_mb)))
+    except ValueError:
+        value = default_mb
+    return max(1, min(maximum_mb, value)) * 1024 ** 2
+
+
+MAX_UPLOAD_BYTES = _upload_limit("MECHUS_MAX_UPLOAD_MB", 512, 2048)
+MAX_FILE_BYTES = _upload_limit("MECHUS_MAX_FILE_MB", 256, 2048)
+try:
+    MAX_UPLOAD_FILES = max(1, min(100, int(os.getenv("MECHUS_MAX_UPLOAD_FILES", "20"))))
+except ValueError:
+    MAX_UPLOAD_FILES = 20
 
 # Paths that must work without the dashboard API key.
 PUBLIC_PREFIXES = (
@@ -324,11 +339,12 @@ def status():
 
 def _inspection_card(i: dict[str, Any]) -> dict[str, Any]:
     keys = ("id", "property_id", "occupancy_id", "scope", "kind", "label", "status", "stage", "progress", "compare_to", "totals", "created_at",
-            "processed_at", "share_token", "error", "reviewed")
+            "processed_at", "share_token", "error", "reviewed", "record_revision", "updated_at")
     card = {k: i.get(k) for k in keys}
     card["media_count"] = len(i.get("media") or [])
     card["sample"] = bool(i.get("sample"))
     card["rooms"] = len(i.get("rooms") or [])
+    card["evidence_record"] = evidence.public_status(i)
     thumb = next((f.get("after", {}).get("image") for f in i.get("findings") or [] if (f.get("after") or {}).get("image")), "")
     card["thumb"] = f"/api/estates/public/{i['share_token']}/asset/evidence/{thumb}" if thumb else (
         f"/api/estates/public/{i['share_token']}/asset/frames/{i['frames'][0]['path']}" if i.get("frames") else "")
@@ -573,6 +589,7 @@ def get_inspection(iid: str):
     if insp is None:
         raise KeyError(iid)
     insp["running"] = pipeline.is_running(iid)
+    insp["evidence_record"] = evidence.public_status(insp)
     return {"inspection": insp}
 
 
@@ -587,26 +604,38 @@ def upload_media(iid: str):
     files = request.files.getlist("files")
     if not files:
         raise ValueError("No files received")
+    if len(files) > MAX_UPLOAD_FILES:
+        raise ValueError(f"Upload at most {MAX_UPLOAD_FILES} files at a time")
     added = []
+    saved: list[Path] = []
     ddir = store.media_dir(iid)
     ddir.mkdir(parents=True, exist_ok=True)
-    for f in files:
-        name = os.path.basename(f.filename or "upload")
-        kind = media.media_kind(name, f.mimetype or "")
-        if not kind:
-            raise ValueError(f"{name}: unsupported file type (use video, photos, or voice memos)")
-        mid = store.new_id("m")
-        ext = Path(name).suffix.lower() or {"video": ".mp4", "photo": ".jpg", "audio": ".m4a"}[kind]
-        dest = ddir / f"{mid}{ext}"
-        f.save(dest)
-        rec = {"id": mid, "kind": kind, "filename": name[:120], "path": dest.name, "size": dest.stat().st_size,
-               "sha256": media.sha256_file(dest), "uploaded_at": media.iso_now(), "source": "upload"}
-        if kind == "photo":
-            rec.update(media.photo_metadata(dest))
-        else:
-            pr = media.probe(dest)
-            rec.update(duration_s=pr.duration_s, width=pr.width, height=pr.height, captured_at=pr.created_at, has_audio=pr.has_audio)
-        added.append(rec)
+    try:
+        for f in files:
+            name = os.path.basename(f.filename or "upload")
+            kind = media.media_kind(name, f.mimetype or "")
+            if not kind:
+                raise ValueError(f"{name}: unsupported file type (use video, photos, or voice memos)")
+            mid = store.new_id("m")
+            ext = Path(name).suffix.lower() or {"video": ".mp4", "photo": ".jpg", "audio": ".m4a"}[kind]
+            dest = ddir / f"{mid}{ext}"
+            f.save(dest)
+            saved.append(dest)
+            if dest.stat().st_size > MAX_FILE_BYTES:
+                raise ValueError(f"{name}: file exceeds the {MAX_FILE_BYTES // (1024 ** 2)} MB per-file limit")
+            media.validate_upload(dest, kind)
+            rec = {"id": mid, "kind": kind, "filename": name[:120], "path": dest.name, "size": dest.stat().st_size,
+                   "sha256": media.sha256_file(dest), "uploaded_at": media.iso_now(), "source": "upload"}
+            if kind == "photo":
+                rec.update(media.photo_metadata(dest))
+            else:
+                pr = media.probe(dest)
+                rec.update(duration_s=pr.duration_s, width=pr.width, height=pr.height, captured_at=pr.created_at, has_audio=pr.has_audio)
+            added.append(rec)
+    except Exception:
+        for path in saved:
+            path.unlink(missing_ok=True)
+        raise
     store.update_inspection(iid, lambda i: (i["media"].extend(added), i.update(status="draft") if i["status"] in ("failed",) else None))
     return {"media": added}
 
@@ -688,6 +717,116 @@ def review_finding(iid: str, fid: str):
     return {"inspection": store.update_inspection(iid, apply)}
 
 
+@bp.get("/api/estates/inspections/<iid>/evidence")
+@api
+def inspection_evidence(iid: str):
+    insp = store.get_inspection(iid)
+    if insp is None:
+        raise KeyError(iid)
+    manifest = evidence.build_manifest(insp)
+    artifact = evidence.get_artifact(iid)
+    return {
+        "status": evidence.public_status(insp),
+        "integrity": evidence.integrity_summary(manifest),
+        "latest_artifact": artifact,
+    }
+
+
+@bp.post("/api/estates/inspections/<iid>/finalize")
+@api
+def finalize_report(iid: str):
+    artifact = evidence.finalize(
+        iid,
+        _body(),
+        remote_addr=request.remote_addr or "",
+        user_agent=request.headers.get("User-Agent") or "",
+    )
+    return {
+        "artifact": artifact,
+        "verification": evidence.verify_artifact(artifact),
+    }
+
+
+@bp.get("/api/estates/inspections/<iid>/evidence-package.zip")
+def evidence_package(iid: str):
+    """Download a finalized manifest, readable PDF, originals, and marked evidence."""
+    artifact = evidence.get_artifact(iid)
+    if artifact is None:
+        return _err("Finalize the report before downloading its evidence package", 409, "not_finalized")
+    verification = evidence.verify_artifact(artifact)
+    if not verification["manifest_matches"]:
+        return _err("The stored evidence manifest failed verification", 409, "integrity_failed")
+    manifest = artifact.get("manifest") or {}
+    version = int(artifact.get("version") or 1)
+    insp = store.get_inspection(iid) or {}
+    addendum = evidence.responses_after_finalization(artifact, insp)
+    # Re-read every listed file now, so the package proves the bytes it contains
+    # still match the hashes frozen at finalization.
+    current_files = evidence.integrity_summary(evidence.build_manifest(insp)) if insp else {"status": "missing"}
+    verification = {**verification, "files_at_packaging": current_files}
+    tmp = tempfile.NamedTemporaryFile(prefix=f"tally-{iid}-", suffix=".zip", delete=False)
+    tmp_path = Path(tmp.name)
+    tmp.close()
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+            archive.writestr("manifest.json", json.dumps(artifact, ensure_ascii=False, indent=2))
+            archive.writestr("verification.json", json.dumps(verification, ensure_ascii=False, indent=2))
+            if addendum:
+                archive.writestr("responses-after-finalization.json", json.dumps(addendum, ensure_ascii=False, indent=2))
+            archive.writestr(
+                "README.txt",
+                "Tally evidence package\n\n"
+                "Keep manifest.json, report.pdf, and the originals together. SHA-256 values in the manifest identify exact "
+                "file bytes. This package supports authentication and review; it does not itself determine admissibility.\n",
+            )
+            archive.writestr(
+                "report.pdf",
+                evidence_pdf.render(
+                    manifest,
+                    version=version,
+                    manifest_sha256=str((artifact.get("integrity") or {}).get("manifest_sha256") or ""),
+                    signing=str((artifact.get("integrity") or {}).get("signature_algorithm") or "unsigned"),
+                    addendum_responses=addendum,
+                ),
+            )
+            for source in manifest.get("source_records") or []:
+                source_iid = str(source.get("inspection_id") or "")
+                source_insp = store.get_inspection(source_iid) or {}
+                by_id = {str(m.get("id")): m for m in source_insp.get("media") or [] if isinstance(m, dict)}
+                for item in source.get("media") or []:
+                    original = by_id.get(str(item.get("media_id") or "")) or {}
+                    path = store.media_dir(source_iid) / str(original.get("path") or "")
+                    if path.is_file():
+                        # Prefix the media id: two uploads named IMG_0001.jpg must not collide.
+                        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(item.get("name") or path.name))[:100]
+                        archive.write(path, f"originals/{source_iid}/{item.get('media_id') or path.stem}_{name}")
+            for item in manifest.get("evidence_files") or []:
+                name = str(item.get("name") or "")
+                path = store.resolve_asset(iid, "evidence", name)
+                if path:
+                    archive.write(path, f"marked-evidence/{path.name}")
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    def _remove_package() -> None:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            log.warning("could not remove temporary evidence package %s", tmp_path)
+
+    response = send_file(
+        tmp_path,
+        mimetype="application/zip",
+        as_attachment=True,
+        download_name=f"tally-evidence-{iid}-v{version}.zip",
+        conditional=True,
+    )
+    response.headers["Cache-Control"] = "no-store, private"
+    response.call_on_close(_remove_package)
+    return response
+
+
 @bp.post("/api/estates/inspections/<iid>/audio")
 @api
 def audio(iid: str):
@@ -713,6 +852,7 @@ def _public_report(insp: dict[str, Any]) -> dict[str, Any]:
                         | {"resident": (resident or {}).get("name")}) if occupancy else None
     base = store.get_inspection(insp["compare_to"]) if insp.get("compare_to") else None
     out["baseline"] = {"processed_at": base.get("processed_at"), "kind": base.get("kind")} if base else None
+    out["evidence_record"] = evidence.public_status(insp, verify_files=True)
     return out
 
 
@@ -723,6 +863,48 @@ def public_report(token: str):
     if insp is None:
         raise KeyError(token)
     return {"report": _public_report(insp)}
+
+
+@bp.get("/api/estates/public/<token>/manifest.json")
+def public_manifest(token: str):
+    insp = store.inspection_for_token(token)
+    if insp is None:
+        return _err("Not found", 404, "not_found")
+    artifact = evidence.get_artifact(insp["id"])
+    if artifact is None:
+        return _err("This report has not been finalized", 409, "not_finalized")
+    response = Response(json.dumps(artifact, ensure_ascii=False, indent=2), mimetype="application/json")
+    response.headers["Content-Disposition"] = f'attachment; filename="tally-manifest-{insp["id"]}-v{artifact.get("version", 1)}.json"'
+    response.headers["Cache-Control"] = "no-store, private"
+    return response
+
+
+@bp.get("/api/estates/public/<token>/report.pdf")
+def public_report_pdf(token: str):
+    insp = store.inspection_for_token(token)
+    if insp is None:
+        return Response("Report not found", status=404, mimetype="text/plain")
+    artifact = evidence.get_artifact(insp["id"])
+    addendum: dict[str, Any] = {}
+    if artifact:
+        manifest = artifact.get("manifest") or {}
+        version = int(artifact.get("version") or 1)
+        digest = str((artifact.get("integrity") or {}).get("manifest_sha256") or "")
+        signing = str((artifact.get("integrity") or {}).get("signature_algorithm") or "unsigned")
+        addendum = evidence.responses_after_finalization(artifact, insp)
+    else:
+        manifest = evidence.build_manifest(insp, cached=True)
+        version = None
+        digest = evidence.manifest_digest(manifest)
+        signing = "not finalized"
+    response = Response(
+        evidence_pdf.render(manifest, version=version, manifest_sha256=digest, signing=signing,
+                            addendum_responses=addendum),
+        mimetype="application/pdf",
+    )
+    response.headers["Content-Disposition"] = f'attachment; filename="{evidence_pdf.filename(manifest, version)}"'
+    response.headers["Cache-Control"] = "no-store, private"
+    return response
 
 
 @bp.post("/api/estates/public/<token>/response")
@@ -737,9 +919,28 @@ def public_response(token: str):
         raise ValueError("response must be acknowledge or dispute")
     if not any(f["id"] == fid for f in insp.get("findings") or []):
         raise KeyError(fid)
-    entry = {"response": resp, "note": str(data.get("note") or "")[:500], "at": store.now()}
-    store.update_inspection(insp["id"], lambda i: i.setdefault("responses", {}).__setitem__(fid, entry))
-    store.append_event(insp["property_id"], {"kind": "system", "direction": "in", "actor": "Tenant", "role": "tenant",
+    respondent = re.sub(r"\s+", " ", str(data.get("respondent_name") or "").strip())[:120]
+    accepted = data.get("accepted") is True
+    entry = {
+        "response": resp,
+        "note": str(data.get("note") or "")[:500],
+        "respondent_name": respondent,
+        "declaration": "I am submitting this response as the resident or an authorized representative.",
+        "declaration_accepted": accepted,
+        "identity_status": "self_attested" if respondent and accepted else "unverified",
+        "at": store.now(),
+    }
+
+    def save_response(i: dict[str, Any]) -> None:
+        responses = i.setdefault("responses", {})
+        previous = responses.get(fid)
+        history = list(previous.get("history") or []) if isinstance(previous, dict) else []
+        if isinstance(previous, dict):
+            history.append({k: v for k, v in previous.items() if k != "history"})
+        responses[fid] = {**entry, "history": history[-20:]}
+
+    store.update_inspection(insp["id"], save_response)
+    store.append_event(insp["property_id"], {"kind": "system", "direction": "in", "actor": respondent or "Tenant", "role": "tenant",
                                              "text": f"Tenant {resp}d a finding" + (f": {entry['note']}" if entry["note"] else ""), "inspection_id": insp["id"]})
     return {"response": entry}
 

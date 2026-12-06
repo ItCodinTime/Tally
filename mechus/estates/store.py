@@ -504,6 +504,8 @@ def create_inspection(pid: str, data: dict[str, Any]) -> dict[str, Any]:
         "created_at": now(),
         "processed_at": None,
         "warnings": [],
+        "record_revision": 1,
+        "updated_at": now(),
     }
     with _lock:
         _atomic_write_json(_inspection_path(insp["id"]), insp)
@@ -546,6 +548,8 @@ def update_inspection(iid: str, fn: Callable[[dict[str, Any]], None]) -> dict[st
         if insp is None:
             raise KeyError(iid)
         fn(insp)
+        insp["record_revision"] = int(insp.get("record_revision") or 0) + 1
+        insp["updated_at"] = now()
         _atomic_write_json(_inspection_path(iid), insp)
         return insp
 
@@ -689,7 +693,8 @@ def delete_inspection(iid: str) -> None:
     if insp is None:
         raise KeyError(iid)
     with _lock:
-        for d in (media_dir(iid), frames_dir(iid), evidence_dir(iid)):
+        # Finalized evidence reports carry resident details; delete them with the inspection.
+        for d in (media_dir(iid), frames_dir(iid), evidence_dir(iid), base_dir() / "reports" / iid):
             shutil.rmtree(d, ignore_errors=True)
         for f in audio_dir().glob(f"{iid}-*.wav"):
             f.unlink(missing_ok=True)

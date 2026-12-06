@@ -139,6 +139,22 @@ def photo_metadata(path: Path) -> dict[str, object]:
     return meta
 
 
+def validate_upload(path: Path, kind: str) -> None:
+    """Reject mislabeled or corrupt uploads before they enter the evidence store."""
+    if kind == "photo":
+        try:
+            with Image.open(path) as img:
+                img.verify()
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("uploaded photo is corrupt or has an unsupported format") from exc
+        return
+    info = probe(path)
+    if kind == "video" and not info.has_video:
+        raise ValueError("uploaded video does not contain a readable video track")
+    if kind == "audio" and not info.has_audio:
+        raise ValueError("uploaded audio does not contain a readable audio track")
+
+
 def normalize_photo(src: Path, dest: Path, *, max_side: int = 1600) -> tuple[int, int]:
     """Orientation-corrected RGB JPEG copy (EXIF stripped) for analysis and reports."""
     with Image.open(src) as img:

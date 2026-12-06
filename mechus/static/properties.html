@@ -1081,9 +1081,43 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
     const picker = ready.length > 1 ? el("select", { class: "input", style: { width: "auto" }, onchange: (e) => (location.hash = `#/p/${p.id}/report/${e.target.value}`) },
       ready.map((i) => el("option", { value: i.id, selected: i.id === iid ? true : null, text: `${KIND[i.kind]} · ${new Date((i.processed_at || i.created_at) * 1000).toLocaleDateString()}` }))) : null;
     const shareUrl = location.origin + "/r/" + insp.share_token;
+    const evidenceRecord = insp.evidence_record || { state: "draft" };
     const groupBtn = el("button", { class: "btn btn-secondary" }, icon("chat"), "Send to group");
     groupBtn.onclick = async () => { busy(groupBtn, true, "Sending…"); try { await api(`/api/estates/properties/${p.id}/report/${iid}/send`, { method: "POST" }); toast("Report link sent to the iMessage group"); } catch (e) { chertGuard(e) || toast(e.message, "err"); } finally { busy(groupBtn, false); } };
     const isOut = insp.kind === "move_out";
+    const pdfBtn = el("a", { class: "btn btn-ghost", href: DEMO ? "#" : apiUrl(`/api/estates/public/${insp.share_token}/report.pdf`), download: "" }, icon("doc"), "PDF");
+    // A plain <a href> cannot send X-API-Key, so the protected package is fetched and saved as a blob.
+    const packageBtn = evidenceRecord.version ? el("button", { class: "btn btn-ghost", disabled: DEMO || null }, icon("doc"), "Evidence package") : null;
+    if (packageBtn) packageBtn.onclick = async () => {
+      busy(packageBtn, true, "Preparing…");
+      try {
+        const headers = {};
+        const key = store.get("key", "");
+        if (key) headers["X-API-Key"] = key;
+        const res = await fetch(apiUrl(`/api/estates/inspections/${iid}/evidence-package.zip`), { headers });
+        if (!res.ok) { const err = await res.json().catch(() => ({})); throw new Error(err.error || err.message || `Download failed (${res.status})`); }
+        const blob = await res.blob();
+        const match = /filename="?([^";]+)"?/.exec(res.headers.get("Content-Disposition") || "");
+        const link = el("a", { href: URL.createObjectURL(blob), download: match ? match[1] : `tally-evidence-${iid}.zip` });
+        document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      } catch (error) { toast(error.message, "err"); } finally { busy(packageBtn, false); }
+    };
+    const finalizeBtn = el("button", { class: "btn btn-primary", disabled: (t.pending_review || 0) > 0 || DEMO || evidenceRecord.state === "finalized" }, icon("check"), evidenceRecord.state === "finalized" ? "Finalized" : "Finalize record");
+    finalizeBtn.onclick = async () => {
+      if ((t.pending_review || 0) > 0) return toast("Review every finding before finalizing", "err");
+      const custodianName = (prompt("Records custodian full name:", (p.landlord || {}).name || "") || "").trim();
+      if (!custodianName) return;
+      const custodianTitle = (prompt("Title or role:", "Property manager") || "").trim();
+      if (!custodianTitle) return;
+      if (!confirm("I reviewed this report and its referenced evidence. To the best of my knowledge, it accurately reflects the condition evidence and review decisions recorded by Tally at this time.")) return;
+      busy(finalizeBtn, true, "Finalizing…");
+      try {
+        const result = await api(`/api/estates/inspections/${iid}/finalize`, { method: "POST", body: { custodian_name: custodianName, custodian_title: custodianTitle, accepted: true } });
+        toast(`Evidence record v${result.artifact.version} finalized`);
+        await route();
+      } catch (error) { toast(error.message, "err"); } finally { busy(finalizeBtn, false); }
+    };
     const tile = (label, value) => el("div", { class: "r-tile" }, el("div", { class: "label", text: label }), el("div", { class: "value num", text: value }));
     put(body,
       el("div", { class: "r-head" }, el("div", { class: "grow" }, el("div", { class: "row" }, el("h2", { text: `${KIND[insp.kind]} report` }), picker),
@@ -1091,6 +1125,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
         el("div", { class: "row" },
           el("button", { class: "btn btn-ghost", onclick: () => { navigator.clipboard && navigator.clipboard.writeText(shareUrl); toast("Share link copied"); } }, icon("copy"), "Copy link"),
           el("a", { class: "btn btn-ghost", href: DEMO ? "#" : "/r/" + insp.share_token, target: "_blank", rel: "noopener" }, icon("ext"), "Open"),
+          pdfBtn, packageBtn, finalizeBtn,
           el("button", { class: "btn btn-ghost", title: "Run the AI analysis again on the same footage", onclick: async () => {
             if (!confirm("Re-run the analysis on this footage? Your review decisions on this report will be replaced.")) return;
             try { await api(`/api/estates/inspections/${iid}/process`, { method: "POST" }); toast("Re-running analysis"); location.hash = `#/p/${p.id}/inspections`; } catch (e) { toast(e.message, "err"); }
@@ -1104,6 +1139,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
         isOut ? tile("Est. chargeable", range(t.chargeable_low, t.chargeable_high)) : tile("Rooms", String((insp.rooms || []).length)),
         tile("To review", String(t.pending_review || 0)),
         tile(isOut ? "Not chargeable" : "Findings", String(isOut ? ((t.by_category || {}).wear_and_tear || 0) + ((t.by_category || {}).pre_existing || 0) : t.findings || 0))),
+      el("div", { class: "card", style: { marginTop: "14px", padding: "14px 16px" } },
+        el("div", { class: "row" },
+          el("strong", { text: evidenceRecord.state === "finalized" ? `Finalized evidence record v${evidenceRecord.version}` : evidenceRecord.state === "newer_draft" ? "Changed after finalization — finalize a new version" : "Draft evidence record" }),
+          el("span", { class: "grow" }),
+          el("span", { class: "tag " + (evidenceRecord.state === "finalized" ? "green" : "amber"), text: evidenceRecord.state === "finalized" ? "Verified revision" : "Not final" })),
+        evidenceRecord.manifest_sha256 ? el("div", { class: "small muted", style: { marginTop: "6px", fontFamily: "var(--mono)", wordBreak: "break-all" }, text: `Manifest SHA-256 ${evidenceRecord.manifest_sha256}` }) :
+          el("div", { class: "small muted", style: { marginTop: "6px" }, text: "Review all findings, then finalize to freeze the evidence manifest and enable the complete evidence package." })),
       audioBlock(p, insp),
       insp.summary_text ? el("p", { class: "summary", text: insp.summary_text }) : null,
       (insp.warnings || []).length ? el("div", { class: "warn-box" }, insp.warnings.map((w) => el("div", { text: "• " + w }))) : null);

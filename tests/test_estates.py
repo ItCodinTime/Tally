@@ -370,3 +370,185 @@ def test_delete_inspection_and_property(client):
     assert client.delete(f"/api/estates/properties/{pid}").status_code == 200
     assert client.get(f"/api/estates/properties/{pid}").status_code == 404
     assert client.get(f"/r/{mo['share_token']}").status_code == 404
+
+
+def test_finalized_evidence_report_pdf_manifest_and_package(client, monkeypatch):
+    import io
+    import zipfile
+
+    monkeypatch.setenv("MECHUS_REPORT_SIGNING_KEY", "test-signing-key-that-is-long-enough-for-hmac")
+    pid = client.post("/api/estates/sample").get_json()["property"]["id"]
+    inspections = client.get(f"/api/estates/properties/{pid}").get_json()["inspections"]
+    iid = next(i["id"] for i in inspections if i["kind"] == "move_out")
+    inspection = client.get(f"/api/estates/inspections/{iid}").get_json()["inspection"]
+    for finding in inspection["findings"]:
+        if finding["review"] == "pending":
+            response = client.patch(
+                f"/api/estates/inspections/{iid}/findings/{finding['id']}",
+                json={"review": "confirmed"},
+            )
+            assert response.status_code == 200
+
+    finalized = client.post(f"/api/estates/inspections/{iid}/finalize", json={
+        "custodian_name": "Morgan Records",
+        "custodian_title": "Property manager",
+        "accepted": True,
+    })
+    assert finalized.status_code == 200, finalized.get_json()
+    artifact = finalized.get_json()["artifact"]
+    assert artifact["version"] == 1
+    assert artifact["integrity"]["status"] == "verified"
+    assert len(artifact["integrity"]["manifest_sha256"]) == 64
+    assert artifact["integrity"]["signature_algorithm"] == "hmac-sha256"
+    assert finalized.get_json()["verification"]["signature_valid"] is True
+
+    token = inspection["share_token"]
+    public = client.get(f"/api/estates/public/{token}").get_json()["report"]
+    assert public["evidence_record"]["state"] == "finalized"
+    manifest = client.get(f"/api/estates/public/{token}/manifest.json")
+    assert manifest.status_code == 200 and manifest.get_json()["version"] == 1
+    pdf = client.get(f"/api/estates/public/{token}/report.pdf")
+    assert pdf.status_code == 200 and pdf.data.startswith(b"%PDF-")
+
+    package = client.get(f"/api/estates/inspections/{iid}/evidence-package.zip")
+    assert package.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(package.data)) as archive:
+        names = archive.namelist()
+        assert {"manifest.json", "verification.json", "README.txt", "report.pdf"}.issubset(names)
+        assert any(name.startswith("originals/") for name in names)
+        assert archive.read("report.pdf").startswith(b"%PDF-")
+
+    # A later correction never mutates v1; it creates a newer draft until signed again.
+    finding = inspection["findings"][0]
+    assert client.patch(f"/api/estates/inspections/{iid}/findings/{finding['id']}", json={"note": "Reviewed again"}).status_code == 200
+    status = client.get(f"/api/estates/inspections/{iid}").get_json()["inspection"]["evidence_record"]
+    assert status["state"] == "newer_draft" and status["version"] == 1
+
+
+def test_production_readiness_and_metrics_are_operational(client, monkeypatch):
+    monkeypatch.setenv("MECHUS_STRICT_READINESS", "1")
+    for key in ("MECHUS_API_KEY", "MECHUS_CORS_ORIGINS", "MECHUS_PUBLIC_BASE_URL", "MECHUS_REPORT_SIGNING_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    response = client.get("/ready")
+    assert response.status_code == 503
+    assert response.get_json()["checks"]["storage"]["ok"] is True
+
+    monkeypatch.setenv("MECHUS_API_KEY", "secret")
+    monkeypatch.setenv("MECHUS_CORS_ORIGINS", "https://app.example")
+    monkeypatch.setenv("MECHUS_PUBLIC_BASE_URL", "https://api.example")
+    monkeypatch.setenv("MECHUS_REPORT_SIGNING_KEY", "report-secret")
+    assert client.get("/ready").status_code == 200
+
+    monkeypatch.setenv("MECHUS_METRICS_ENABLED", "1")
+    monkeypatch.setenv("MECHUS_METRICS_TOKEN", "metrics-secret")
+    assert client.get("/metrics").status_code == 401
+    metrics = client.get("/metrics", headers={"Authorization": "Bearer metrics-secret"})
+    assert metrics.status_code == 200
+    assert b"mechus_http_requests_total" in metrics.data
+
+
+def _finalized_move_out(client, monkeypatch):
+    monkeypatch.setenv("MECHUS_REPORT_SIGNING_KEY", "test-signing-key-that-is-long-enough-for-hmac")
+    pid = client.post("/api/estates/sample").get_json()["property"]["id"]
+    inspections = client.get(f"/api/estates/properties/{pid}").get_json()["inspections"]
+    iid = next(i["id"] for i in inspections if i["kind"] == "move_out")
+    inspection = client.get(f"/api/estates/inspections/{iid}").get_json()["inspection"]
+    for finding in inspection["findings"]:
+        if finding["review"] == "pending":
+            client.patch(f"/api/estates/inspections/{iid}/findings/{finding['id']}", json={"review": "confirmed"})
+    res = client.post(f"/api/estates/inspections/{iid}/finalize",
+                      json={"custodian_name": "Morgan Records", "custodian_title": "Property manager", "accepted": True})
+    assert res.status_code == 200, res.get_json()
+    inspection = client.get(f"/api/estates/inspections/{iid}").get_json()["inspection"]
+    return pid, iid, inspection["share_token"], inspection
+
+
+def test_resident_response_after_finalization_is_addendum_not_new_draft(client, monkeypatch):
+    import io
+    import zipfile
+
+    _, iid, token, inspection = _finalized_move_out(client, monkeypatch)
+    fid = next(f["id"] for f in inspection["findings"] if f.get("review") != "dismissed")
+    res = client.post(f"/api/estates/public/{token}/response", json={
+        "finding_id": fid, "response": "dispute", "note": "Scuff was there at move-in", "respondent_name": "Riley Resident", "accepted": True})
+    assert res.status_code == 200
+
+    status = client.get(f"/api/estates/public/{token}").get_json()["report"]["evidence_record"]
+    assert status["state"] == "finalized"
+    assert status["responses_after_finalization"] == 1
+
+    pdf = client.get(f"/api/estates/public/{token}/report.pdf")
+    assert pdf.status_code == 200
+    package = client.get(f"/api/estates/inspections/{iid}/evidence-package.zip")
+    with zipfile.ZipFile(io.BytesIO(package.data)) as archive:
+        addendum = json.loads(archive.read("responses-after-finalization.json"))
+        assert addendum[fid]["respondent_name"] == "Riley Resident"
+        verification = json.loads(archive.read("verification.json"))
+        assert verification["files_at_packaging"]["status"] == "verified"
+        originals = [n for n in archive.namelist() if n.startswith("originals/")]
+        assert len(originals) == len(set(originals))
+
+
+def test_public_report_reuses_hashes_and_finalize_versions_never_collide(client, monkeypatch):
+    from mechus.estates import evidence
+
+    _, iid, token, _ = _finalized_move_out(client, monkeypatch)
+    client.get(f"/api/estates/public/{token}")
+    calls = []
+    real = media.sha256_file
+    monkeypatch.setattr(media, "sha256_file", lambda p: calls.append(p) or real(p))
+    assert client.get(f"/api/estates/public/{token}").status_code == 200
+    assert calls == []  # second view hashes nothing
+
+    # Finalize again: a new version, never an overwrite.
+    res = client.post(f"/api/estates/inspections/{iid}/finalize",
+                      json={"custodian_name": "Morgan Records", "custodian_title": "Property manager", "accepted": True})
+    assert res.get_json()["artifact"]["version"] == 2
+    assert evidence.list_versions(iid) == [1, 2]
+    assert evidence.get_artifact(iid, 1)["version"] == 1
+
+
+def test_signing_key_rotation_keeps_old_versions_verifiable(client, monkeypatch):
+    from mechus.estates import evidence
+
+    _, iid, _, _ = _finalized_move_out(client, monkeypatch)
+    artifact = evidence.get_artifact(iid)
+    assert artifact["integrity"]["signing_key_id"]
+    monkeypatch.setenv("MECHUS_REPORT_SIGNING_KEY", "a-brand-new-key")
+    assert evidence.verify_artifact(artifact)["signature_valid"] is False
+    monkeypatch.setenv("MECHUS_REPORT_SIGNING_PREVIOUS_KEYS", "test-signing-key-that-is-long-enough-for-hmac")
+    assert evidence.verify_artifact(artifact)["signature_valid"] is True
+
+
+def test_deleting_inspection_removes_finalized_reports(client, monkeypatch):
+    from mechus.estates import evidence, store
+
+    _, iid, _, _ = _finalized_move_out(client, monkeypatch)
+    assert (store.base_dir() / "reports" / iid).is_dir()
+    assert client.delete(f"/api/estates/inspections/{iid}").status_code == 200
+    assert not (store.base_dir() / "reports" / iid).exists()
+    assert evidence.list_versions(iid) == []
+    assert not (store.base_dir() / "reports" / iid).exists()  # listing must not recreate it
+
+
+def test_public_rate_limits_are_per_token_and_spare_images(client, monkeypatch):
+    from mechus import operations
+
+    operations._rate_windows.clear()
+    monkeypatch.setenv("MECHUS_PUBLIC_REPORT_RPM", "2")
+    monkeypatch.setenv("MECHUS_PUBLIC_ASSET_RPM", "100")
+    try:
+        assert client.get("/api/estates/public/tokenA").status_code == 404
+        for _ in range(5):  # images do not use the report window
+            assert client.get("/api/estates/public/tokenA/asset/evidence/x.jpg").status_code == 404
+        assert client.get("/api/estates/public/tokenA").status_code == 404
+        assert client.get("/api/estates/public/tokenA").status_code == 429
+        assert client.get("/api/estates/public/tokenB").status_code == 404  # separate share link, same IP
+    finally:
+        operations._rate_windows.clear()
+
+
+def test_metrics_require_a_token(client, monkeypatch):
+    monkeypatch.setenv("MECHUS_METRICS_ENABLED", "1")
+    monkeypatch.delenv("MECHUS_METRICS_TOKEN", raising=False)
+    assert client.get("/metrics").status_code == 503
