@@ -110,7 +110,9 @@ def test_full_move_in_move_out_flow(client, walkthrough):
     assert rep["property"]["name"] == "Harbor Lofts 4B" and "phone" not in json.dumps(rep["property"])
     assert client.get(f"/api/estates/public/{tok}/asset/evidence/{g['after']['image']}").status_code == 200
     assert client.get(f"/api/estates/public/{tok}/asset/evidence/..%2F..%2Fsecret").status_code == 404
-    assert client.post(f"/api/estates/public/{tok}/response", json={"finding_id": f["id"], "response": "dispute", "note": "was there"}).status_code == 200
+    assert client.post(f"/api/estates/public/{tok}/response", json={
+        "finding_id": f["id"], "response": "acknowledge", "respondent_name": "Pen Resident", "accepted": True,
+    }).status_code == 200
     assert client.get(f"/r/{tok}").status_code == 200 and client.get("/r/nope-nope-nope-nope").status_code == 404
     assert client.get("/properties").status_code == 200
 
@@ -247,6 +249,45 @@ def test_webhook_files_message_and_tapbacks(client, monkeypatch):
 
     bad = client.post("/webhooks/chert", data=b"{}", headers={"X-Webhook-Signature": "t=1,v1=00"})
     assert bad.status_code == 401
+
+
+def test_webhook_requires_event_id_and_caps_body(client, monkeypatch):
+    monkeypatch.setenv("MECHUS_CHERT_WEBHOOK_SECRET", "whsec")
+
+    def signed(raw):
+        ts = int(time.time())
+        sig = hmac.new(b"whsec", f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+        return {"X-Webhook-Signature": f"t={ts},v1={sig}", "Content-Type": "application/json"}
+
+    payload = {"event_type": "message.received", "data": {
+        "chat": {"id": "chat-no-id", "is_group": True},
+        "message": {"id": "m1", "direction": "inbound", "sender_handle": {"handle": "+15550002222"},
+                    "parts": [{"type": "text", "value": "hello"}]}}}
+    raw = json.dumps(payload).encode()
+    assert client.post("/webhooks/chert", data=raw, headers=signed(raw)).status_code == 400
+    oversized = b"{" + b" " * (1024 * 1024)
+    assert client.post("/webhooks/chert", data=oversized, headers=signed(oversized)).status_code == 413
+    monkeypatch.setenv("MECHUS_CHERT_WEBHOOK_INSECURE", "1")
+    monkeypatch.setenv("MECHUS_STRICT_READINESS", "1")
+    assert client.post("/webhooks/chert", data=b"{}").status_code == 401
+
+
+def test_unknown_group_is_not_linked_from_a_known_resident(client, monkeypatch):
+    from mechus.chert.webhooks import InboundMessage
+    from mechus.estates import store
+
+    fake = FakeChert()
+    monkeypatch.setattr(messaging, "client_from_env", lambda: fake)
+    pid = client.post("/api/estates/properties", json={
+        "name": "Known unit", "tenant": {"name": "Resident", "phone": "+15550002222"},
+    }).get_json()["property"]["id"]
+    event = messaging.handle_message(InboundMessage(
+        event_id="evt-unknown-group", chat_id="untrusted-group", message_id="m1", sender="+15550002222",
+        is_group=True, text="attach this group",
+    ))
+    assert event is None
+    assert store.property_for_chat("untrusted-group") == ""
+    assert not any(e.get("message_id") == "m1" for e in store.list_events(pid))
 
 
 # ---------------------------------------------------------------------------
@@ -436,7 +477,11 @@ def test_production_readiness_and_metrics_are_operational(client, monkeypatch):
     monkeypatch.setenv("MECHUS_API_KEY", "secret")
     monkeypatch.setenv("MECHUS_CORS_ORIGINS", "https://app.example")
     monkeypatch.setenv("MECHUS_PUBLIC_BASE_URL", "https://api.example")
-    monkeypatch.setenv("MECHUS_REPORT_SIGNING_KEY", "report-secret")
+    monkeypatch.setenv("MECHUS_REPORT_SIGNING_KEY", "r" * 40)
+    monkeypatch.setenv("MECHUS_DISPUTE_VERIFICATION_KEY", "d" * 40)
+    monkeypatch.setenv("MECHUS_CHERT_SIGNING_SECRET", "chert-secret")
+    monkeypatch.setenv("MECHUS_CHERT_TENANT", "tenant")
+    monkeypatch.setenv("MECHUS_CHERT_WEBHOOK_SECRET", "webhook-secret")
     assert client.get("/ready").status_code == 200
 
     monkeypatch.setenv("MECHUS_METRICS_ENABLED", "1")
@@ -469,9 +514,30 @@ def test_resident_response_after_finalization_is_addendum_not_new_draft(client, 
 
     _, iid, token, inspection = _finalized_move_out(client, monkeypatch)
     fid = next(f["id"] for f in inspection["findings"] if f.get("review") != "dismissed")
+    from mechus.estates import store
+    occupancy = store.get_occupancy(inspection["occupancy_id"])
+    store.patch_resident(occupancy["resident_id"], {"phone": "+15551234567"})
+    monkeypatch.setenv("MECHUS_DISPUTE_VERIFICATION_KEY", "v" * 40)
+    delivered = []
+    monkeypatch.setattr(messaging, "send_verification_code", lambda pid, phone, text: delivered.append((pid, phone, text)) or {})
+    monkeypatch.setattr(messaging, "send_direct", lambda *args, **kwargs: {})
+    challenge_res = client.post(f"/api/estates/public/{token}/response-verification", json={"finding_id": fid})
+    assert challenge_res.status_code == 200
+    challenge = challenge_res.get_json()["verification"]
+    code = delivered[0][2].split(" is ", 1)[1].split(".", 1)[0]
+    assert client.post(f"/api/estates/public/{token}/response-verification", json={"finding_id": fid}).status_code == 429
+    bypass = client.post(f"/api/estates/public/{token}/response", json={
+        "finding_id": fid, "response": "dispute", "note": "Scuff was there at move-in",
+        "respondent_name": "Riley Resident", "accepted": True})
+    assert bypass.status_code == 400
     res = client.post(f"/api/estates/public/{token}/response", json={
-        "finding_id": fid, "response": "dispute", "note": "Scuff was there at move-in", "respondent_name": "Riley Resident", "accepted": True})
+        "finding_id": fid, "response": "dispute", "note": "Scuff was there at move-in", "respondent_name": "Riley Resident", "accepted": True,
+        "verification": {"challenge_id": challenge["challenge_id"], "code": code}})
     assert res.status_code == 200
+    assert res.get_json()["response"]["identity_status"] == "verified_imessage"
+    assert client.post(f"/api/estates/public/{token}/response", json={
+        "finding_id": fid, "response": "dispute", "note": "Replay", "respondent_name": "Riley Resident", "accepted": True,
+        "verification": {"challenge_id": challenge["challenge_id"], "code": code}}).status_code == 400
 
     status = client.get(f"/api/estates/public/{token}").get_json()["report"]["evidence_record"]
     assert status["state"] == "finalized"
@@ -506,6 +572,27 @@ def test_public_report_reuses_hashes_and_finalize_versions_never_collide(client,
     assert res.get_json()["artifact"]["version"] == 2
     assert evidence.list_versions(iid) == [1, 2]
     assert evidence.get_artifact(iid, 1)["version"] == 1
+
+
+def test_public_report_links_expire_revoke_and_rotate(client):
+    from mechus.estates import store
+
+    pid = client.post("/api/estates/sample").get_json()["property"]["id"]
+    inspection = client.get(f"/api/estates/properties/{pid}").get_json()["inspections"][0]
+    iid, old = inspection["id"], inspection["share_token"]
+    assert inspection["share_expires_at"] > inspection["share_created_at"]
+    assert client.get(f"/r/{old}").status_code == 200
+
+    revoked = client.post(f"/api/estates/inspections/{iid}/share", json={"action": "revoke"})
+    assert revoked.status_code == 200 and revoked.get_json()["share"]["revoked_at"]
+    assert client.get(f"/r/{old}").status_code == 404
+
+    rotated = client.post(f"/api/estates/inspections/{iid}/share", json={"action": "rotate", "ttl_days": 1})
+    token = rotated.get_json()["share"]["token"]
+    assert rotated.status_code == 200 and token and token != old
+    assert client.get(f"/r/{token}").status_code == 200
+    store.update_inspection(iid, lambda value: value.update(share_expires_at=store.now() - 1))
+    assert client.get(f"/r/{token}").status_code == 404
 
 
 def test_signing_key_rotation_keeps_old_versions_verifiable(client, monkeypatch):
@@ -552,3 +639,30 @@ def test_metrics_require_a_token(client, monkeypatch):
     monkeypatch.setenv("MECHUS_METRICS_ENABLED", "1")
     monkeypatch.delenv("MECHUS_METRICS_TOKEN", raising=False)
     assert client.get("/metrics").status_code == 503
+
+
+def test_evidence_pdf_labels_are_human_readable():
+    from mechus.estates import evidence_pdf
+
+    assert evidence_pdf._when("2026-12-07T00:34:04.777961Z") == "December 7, 2026 at 00:34 UTC"
+    assert evidence_pdf._when("") == ""
+    assert evidence_pdf._when("not a date") == "not a date"
+    assert evidence_pdf._SIGNING_LABELS["hmac-sha256"].startswith("HMAC-SHA256")
+
+
+def test_finalize_records_custodian_notes(client, monkeypatch):
+    from mechus.estates import evidence
+
+    monkeypatch.setenv("MECHUS_REPORT_SIGNING_KEY", "k" * 40)
+    pid = client.post("/api/estates/sample").get_json()["property"]["id"]
+    iid = next(i["id"] for i in client.get(f"/api/estates/properties/{pid}").get_json()["inspections"] if i["kind"] == "move_out")
+    for f in client.get(f"/api/estates/inspections/{iid}").get_json()["inspection"]["findings"]:
+        if f["review"] == "pending":
+            client.patch(f"/api/estates/inspections/{iid}/findings/{f['id']}", json={"review": "confirmed"})
+    body = {"custodian_name": "Odie Laertes", "custodian_title": "Property manager", "notes": "Walked the unit with the resident.", "accepted": True}
+    assert client.post(f"/api/estates/inspections/{iid}/finalize", json={**body, "accepted": False}).status_code == 400
+    assert client.post(f"/api/estates/inspections/{iid}/finalize", json=body).status_code == 200
+    attestation = evidence.get_artifact(iid)["manifest"]["attestation"]
+    assert attestation["notes"] == "Walked the unit with the resident."
+    status = client.get(f"/api/estates/inspections/{iid}").get_json()["inspection"]["evidence_record"]
+    assert status["custodian_name"] == "Odie Laertes" and status["finalized_at"]

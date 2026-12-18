@@ -101,7 +101,15 @@ def _send(pid: str, op: str, args: dict[str, Any], *, text: str, kind: str = "me
 # ---------------------------------------------------------------------------
 
 def handle_message(msg: InboundMessage) -> dict[str, Any] | None:
-    pid = store.property_for_chat(msg.chat_id) or store.property_for_handle(msg.sender)
+    c = client_from_env()
+    if msg.line and c and c.config.line_phone and not store._same_handle(msg.line, c.config.line_phone):
+        log.warning("ignored Chert event for an unexpected line")
+        return None
+    pid = store.property_for_chat(msg.chat_id)
+    # Never attach a brand-new group to a property merely because one member's
+    # number is known. Groups must be created/linked by Tally first.
+    if not pid and not msg.is_group:
+        pid = store.property_for_handle(msg.sender)
     if not pid:
         store.append_event("unrouted", {"kind": "message", "direction": "in", "actor": msg.sender, "chat_id": msg.chat_id,
                                         "message_id": msg.message_id, "text": msg.text})
@@ -110,18 +118,27 @@ def handle_message(msg: InboundMessage) -> dict[str, Any] | None:
     if msg.chat_id and not store.property_for_chat(msg.chat_id):
         store.link_chat(msg.chat_id, pid, kind="group" if msg.is_group else "direct")
     role = store.role_for_handle(prop, msg.sender)
-    c = client_from_env()
-
     attachments: list[dict[str, Any]] = []
     transcribed = ""
-    for att in msg.attachments:
+    try:
+        max_attachment_bytes = max(1, min(100, int(os.getenv("MECHUS_CHERT_MAX_ATTACHMENT_MB", "25")))) * 1024 * 1024
+        max_attachments = max(1, min(20, int(os.getenv("MECHUS_CHERT_MAX_ATTACHMENTS", "8"))))
+    except ValueError:
+        max_attachment_bytes, max_attachments = 25 * 1024 * 1024, 8
+    for att in msg.attachments[:max_attachments]:
         if c is None:
             break
+        if att.size_bytes is not None and att.size_bytes > max_attachment_bytes:
+            attachments.append({"attachment_id": att.attachment_id, "kind": "unknown", "file": "", "error": "attachment too large"})
+            continue
         try:
             data, ctype = c.download_attachment(att.attachment_id)
         except ChertError as exc:
             log.warning("attachment %s download failed: %s", att.attachment_id, exc)
             attachments.append({"attachment_id": att.attachment_id, "kind": "unknown", "file": "", "error": "download failed"})
+            continue
+        if len(data) > max_attachment_bytes:  # also protects custom/test clients
+            attachments.append({"attachment_id": att.attachment_id, "kind": "unknown", "file": "", "error": "attachment too large"})
             continue
         ext = media.sniff_extension(data[:32], Path(att.filename).suffix.lower())
         kind = media.media_kind("x" + ext, att.mime_type or ctype)
@@ -148,6 +165,8 @@ def handle_message(msg: InboundMessage) -> dict[str, Any] | None:
         if kind in ("photo", "video"):
             entry["inspection_id"] = _file_into_open_inspection(pid, path, kind, msg.sender)
         attachments.append(entry)
+    if len(msg.attachments) > max_attachments:
+        attachments.append({"kind": "unknown", "file": "", "error": f"{len(msg.attachments) - max_attachments} attachment(s) omitted"})
 
     text = msg.text or transcribed
     try:
@@ -292,6 +311,7 @@ def send_report(pid: str, iid: str) -> dict[str, Any]:
         raise KeyError(iid)
     if insp.get("status") != "ready":
         raise ValueError("This report isn't finished yet")
+    insp = store.ensure_share_token(iid)
     chat_id = _require_group(prop)
     client()
     tot = insp.get("totals") or {}
@@ -344,6 +364,26 @@ def send_to_number(pid: str, phone: str, text: str) -> dict[str, Any]:
     """iMessage a number that is not one of the property's contacts (e.g. MECHUS_REPORT_PHONE)."""
     client()
     return _send(pid, "direct", {"phone": phone, "text": text, "effect": ""}, text=text, kind="direct", to="report")
+
+
+def send_verification_code(pid: str, phone: str, text: str) -> dict[str, Any]:
+    """Deliver a short-lived secret without copying it into the timeline/outbox.
+
+    Verification can be requested again if this synchronous provider call fails;
+    persisting the plaintext code for background retries would unnecessarily turn
+    the durable outbox and timeline into secret stores.
+    """
+    if not valid_handle(phone):
+        raise ValueError("The saved resident iMessage number is invalid")
+    result = client().send(phone, text)
+    store.append_event(pid, {
+        "kind": "verification", "direction": "out", "actor": ASSISTANT_NAME,
+        "role": "mechus", "text": "Sent a resident dispute verification code",
+        "delivery": str(result.get("status") or "sent"),
+        "message_id": str(result.get("message_id") or ""),
+        "chat_id": str(result.get("chat_id") or ""),
+    })
+    return result
 
 
 def react(pid: str, event_id: str, reaction: str) -> dict[str, Any]:

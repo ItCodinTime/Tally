@@ -8,6 +8,8 @@ Set all of the following through a secret manager or deployment environment:
 
 - `MECHUS_API_KEY`, `MECHUS_CORS_ORIGINS`, and `MECHUS_PUBLIC_BASE_URL`
 - `MECHUS_REPORT_SIGNING_KEY` with at least 32 random bytes. When rotating, move the old key into `MECHUS_REPORT_SIGNING_PREVIOUS_KEYS` (comma separated) so earlier report versions still verify; each artifact records a `signing_key_id`
+- `MECHUS_DISPUTE_VERIFICATION_KEY` with at least 32 random bytes, plus `MECHUS_CHERT_SIGNING_SECRET`, `MECHUS_CHERT_TENANT`, and `MECHUS_CHERT_WEBHOOK_SECRET`; strict readiness checks all four. The report-signing key is accepted as a migration fallback for dispute codes, but a separate key is preferred.
+- `MECHUS_REPORT_LINK_TTL_DAYS` controls new and rotated resident links (90 days by default). Rotate or immediately revoke a link through `POST /api/estates/inspections/<id>/share` with `{"action":"rotate"}` or `{"action":"revoke"}`.
 - `MECHUS_STRICT_READINESS=1`
 - `MECHUS_METRICS_ENABLED=1` and `MECHUS_METRICS_TOKEN` (required: `/metrics` returns 503 without a token)
 - Provider credentials for LiveKit, Chert, Twilio, the selected AI provider, and ElevenLabs
@@ -96,6 +98,7 @@ Public share-link routes are limited per client IP **and** share token, so resid
 | `MECHUS_PUBLIC_WRITE_RPM` | 10 | resident responses per IP + token |
 | `MECHUS_PUBLIC_WRITE_IP_RPM` | 60 | resident responses per IP, all tokens |
 | `MECHUS_PUBLIC_IP_RPM` | 3000 | every public route per IP |
+| `MECHUS_CHERT_WEBHOOK_RPM` | 300 | signed Chert webhook deliveries per IP |
 
 Behind a reverse proxy set `MECHUS_TRUST_PROXY=1` (and make sure the proxy overwrites `X-Forwarded-For`), otherwise every visitor appears to come from the proxy address.
 

@@ -89,6 +89,8 @@ separately. Public reports use unguessable share tokens and omit phone numbers.
 - Human review states for AI findings
 - Move-in/move-out evidence pairing
 - Safe asset path validation
+- One-time, expiring iMessage verification for resident disputes
+- Expiring, immediately revocable resident report links
 
 ## Next production boundary
 
@@ -100,7 +102,6 @@ jobs with:
 2. Object storage plus signed uploads for original and derived media.
 3. A durable queue for inspection processing and inbound webhooks.
 4. Mandatory organization-scoped authentication and role-based authorization.
-5. Expiring/revocable resident report links and verified dispute submission.
 
 The repository interfaces and API resources should remain stable while that
 migration happens.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import functools
 import json
 import logging
@@ -18,12 +19,13 @@ from flask import Blueprint, Response, current_app, jsonify, redirect, request, 
 
 from mechus.chert.client import ChertError, REACTIONS
 from mechus.chert.webhooks import EventDeduper, InboundMessage, InboundReaction, parse_event, verify_signature
-from mechus.estates import ai, costs, evidence, evidence_pdf, media, messaging, outbox, pipeline, sample, sms, store
+from mechus.estates import ai, costs, disputes, evidence, evidence_pdf, media, messaging, outbox, pipeline, sample, sms, store
 
 log = logging.getLogger(__name__)
 
 bp = Blueprint("estates", __name__)
 _STATIC = Path(__file__).resolve().parent.parent / "static"
+_WEBHOOK_WORKERS = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="chert-webhook")
 def _upload_limit(name: str, default_mb: int, maximum_mb: int) -> int:
     try:
         value = int(os.getenv(name, str(default_mb)))
@@ -316,7 +318,13 @@ def page_report(token: str):
     if store.inspection_for_token(token) is None:
         return Response("Report not found", status=404, mimetype="text/plain")
     resp = send_from_directory(_STATIC, "report.html")
-    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Cache-Control"] = "no-store, private"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' https:; "
+        "connect-src 'self' https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    )
     return resp
 
 
@@ -339,7 +347,8 @@ def status():
 
 def _inspection_card(i: dict[str, Any]) -> dict[str, Any]:
     keys = ("id", "property_id", "occupancy_id", "scope", "kind", "label", "status", "stage", "progress", "compare_to", "totals", "created_at",
-            "processed_at", "share_token", "error", "reviewed", "record_revision", "updated_at")
+            "processed_at", "share_token", "share_created_at", "share_expires_at", "share_revoked_at",
+            "error", "reviewed", "record_revision", "updated_at")
     card = {k: i.get(k) for k in keys}
     card["media_count"] = len(i.get("media") or [])
     card["sample"] = bool(i.get("sample"))
@@ -833,6 +842,25 @@ def audio(iid: str):
     return {"audio": pipeline.regenerate_audio(iid, str(_body().get("language") or "en"))}
 
 
+@bp.post("/api/estates/inspections/<iid>/share")
+@api
+def manage_report_share(iid: str):
+    action = str(_body().get("action") or "rotate")
+    if action == "revoke":
+        inspection = store.revoke_share_token(iid)
+    elif action == "rotate":
+        raw_days = _body().get("ttl_days")
+        ttl_days = int(raw_days) if raw_days is not None else None
+        inspection = store.rotate_share_token(iid, ttl_days=ttl_days)
+    else:
+        raise ValueError("action must be rotate or revoke")
+    return {"share": {
+        "token": inspection.get("share_token") if action == "rotate" else "",
+        "expires_at": inspection.get("share_expires_at"),
+        "revoked_at": inspection.get("share_revoked_at"),
+    }}
+
+
 # ---------------------------------------------------------------------------
 # Public report (share token)
 # ---------------------------------------------------------------------------
@@ -840,8 +868,13 @@ def audio(iid: str):
 def _public_report(insp: dict[str, Any]) -> dict[str, Any]:
     prop = store.get_property(insp["property_id"]) or {}
     keep = ("id", "kind", "label", "status", "rooms", "findings", "totals", "summary_text", "audio", "processed_at",
-            "created_at", "warnings", "share_token", "responses", "transcript")
+            "created_at", "warnings")
     out = {k: insp.get(k) for k in keep}
+    public_response_keys = ("response", "note", "respondent_name", "identity_status", "at")
+    out["responses"] = {
+        str(fid): {key: value.get(key) for key in public_response_keys if key in value}
+        for fid, value in (insp.get("responses") or {}).items() if isinstance(value, dict)
+    }
     out["findings"] = [f for f in insp.get("findings") or [] if f.get("review") != "dismissed"]
     out["media"] = [{k: m.get(k) for k in ("id", "kind", "filename", "sha256", "captured_at", "uploaded_at", "duration_s", "source")} for m in insp.get("media") or []]
     out["property"] = {"name": prop.get("name"), "address": prop.get("address"), "unit": prop.get("unit"), "kind": prop.get("kind"),
@@ -917,17 +950,34 @@ def public_response(token: str):
     fid, resp = str(data.get("finding_id") or ""), str(data.get("response") or "")
     if resp not in ("acknowledge", "dispute"):
         raise ValueError("response must be acknowledge or dispute")
-    if not any(f["id"] == fid for f in insp.get("findings") or []):
+    finding = next((f for f in insp.get("findings") or [] if f.get("id") == fid), None)
+    if finding is None:
         raise KeyError(fid)
+    if insp.get("kind") != "move_out" or finding.get("review") == "dismissed" or not (finding.get("cost") or {}).get("chargeable"):
+        raise ValueError("Only included, chargeable move-out findings can receive a resident response")
     respondent = re.sub(r"\s+", " ", str(data.get("respondent_name") or "").strip())[:120]
     accepted = data.get("accepted") is True
+    note = str(data.get("note") or "").strip()[:500]
+    if len(respondent) < 2:
+        raise ValueError("respondent_name is required")
+    if not accepted:
+        raise ValueError("The resident declaration must be accepted")
+    if resp == "dispute" and not note:
+        raise ValueError("A dispute explanation is required")
+    verification: dict[str, Any] | None = None
+    if resp == "dispute":
+        supplied = data.get("verification") if isinstance(data.get("verification"), dict) else {}
+        verification = disputes.consume(
+            insp, fid, str(supplied.get("challenge_id") or ""), str(supplied.get("code") or "").strip()
+        )
     entry = {
         "response": resp,
-        "note": str(data.get("note") or "")[:500],
+        "note": note,
         "respondent_name": respondent,
         "declaration": "I am submitting this response as the resident or an authorized representative.",
         "declaration_accepted": accepted,
-        "identity_status": "self_attested" if respondent and accepted else "unverified",
+        "identity_status": "verified_imessage" if verification else "self_attested",
+        **({"verification": verification} if verification else {}),
         "at": store.now(),
     }
 
@@ -941,8 +991,56 @@ def public_response(token: str):
 
     store.update_inspection(insp["id"], save_response)
     store.append_event(insp["property_id"], {"kind": "system", "direction": "in", "actor": respondent or "Tenant", "role": "tenant",
-                                             "text": f"Tenant {resp}d a finding" + (f": {entry['note']}" if entry["note"] else ""), "inspection_id": insp["id"]})
-    return {"response": entry}
+                                             "text": f"Resident {'disputed' if resp == 'dispute' else 'acknowledged'} finding {fid}" + (f": {entry['note']}" if entry["note"] else ""),
+                                             "inspection_id": insp["id"], "finding_id": fid,
+                                             "identity_status": entry["identity_status"]})
+    if resp == "dispute":
+        prop = store.get_property(insp["property_id"]) or {}
+        description = re.sub(r"\s+", " ", str(finding.get("description") or finding.get("item") or "finding")).strip()[:160]
+        try:
+            messaging.send_direct(
+                insp["property_id"], "landlord",
+                f"Dispute received for {prop.get('name') or 'a property'} ({fid}): {description}. "
+                f"{respondent}: {note} Review: {messaging.public_url(f'/r/{token}')}",
+            )
+        except (messaging.NotConfigured, messaging.SendFailed, ValueError, ChertError) as exc:
+            # The response is the authoritative record. A notification outage
+            # must not make the resident resubmit or consume another code.
+            log.warning("could not send dispute notification for %s: %s", insp["id"], exc)
+    return {"response": {key: entry[key] for key in ("response", "note", "respondent_name", "identity_status", "at")}}
+
+
+@bp.post("/api/estates/public/<token>/response-verification")
+def public_response_verification(token: str):
+    insp = store.inspection_for_token(token)
+    if insp is None:
+        return _err("Not found", 404, "not_found")
+    data = _body()
+    fid = str(data.get("finding_id") or "")
+    finding = next((f for f in insp.get("findings") or [] if f.get("id") == fid), None)
+    if finding is None:
+        return _err("Not found", 404, "not_found")
+    if insp.get("kind") != "move_out" or finding.get("review") == "dismissed" or not (finding.get("cost") or {}).get("chargeable"):
+        return _err("Only included, chargeable move-out findings can be disputed", 400, "not_disputable")
+    try:
+        challenge = disputes.issue(
+            insp, fid,
+            lambda phone, text: messaging.send_verification_code(insp["property_id"], phone, text),
+        )
+    except disputes.VerificationCooldown as exc:
+        response, status = _err(str(exc), 429, "verification_cooldown")
+        response.headers["Retry-After"] = str(exc.retry_after)
+        return response, status
+    except disputes.VerificationNotConfigured as exc:
+        return _err(str(exc), 503, "verification_not_configured")
+    except disputes.VerificationError as exc:
+        return _err(str(exc), 409, "verification_unavailable")
+    except messaging.NotConfigured as exc:
+        return _err(str(exc), 503, "chert_not_configured")
+    except ChertError:
+        log.exception("could not deliver resident dispute verification")
+        return _err("The verification message could not be delivered. Try again shortly", 502, "verification_delivery_failed")
+    return jsonify({"success": True, "verification": challenge})
 
 
 @bp.get("/api/estates/public/<token>/asset/<kind>/<name>")
@@ -1358,9 +1456,19 @@ def _deduper() -> EventDeduper:
 
 @bp.post("/webhooks/chert")
 def chert_webhook():
+    # The global media-upload ceiling is intentionally large; webhook JSON is not.
+    # Check both declared and actual sizes because Content-Length is optional.
+    max_webhook_bytes = 1024 * 1024
+    if request.content_length is not None and request.content_length > max_webhook_bytes:
+        return _err("webhook payload too large", 413, "payload_too_large")
     raw = request.get_data(cache=False)
+    if len(raw) > max_webhook_bytes:
+        return _err("webhook payload too large", 413, "payload_too_large")
     secret = (os.getenv("MECHUS_CHERT_WEBHOOK_SECRET") or "").strip()
-    insecure = (os.getenv("MECHUS_CHERT_WEBHOOK_INSECURE") or "").strip() == "1"
+    insecure_requested = (os.getenv("MECHUS_CHERT_WEBHOOK_INSECURE") or "").strip() == "1"
+    production = ((os.getenv("MECHUS_ENV") or "").strip().lower() in ("prod", "production")
+                  or (os.getenv("MECHUS_STRICT_READINESS") or "").strip() == "1")
+    insecure = insecure_requested and not production
     if not (insecure or verify_signature(secret, raw, dict(request.headers))):
         return _err("invalid signature", 401)
     try:
@@ -1368,10 +1476,12 @@ def chert_webhook():
     except ValueError:
         return _err("invalid JSON", 400)
     event = parse_event(payload if isinstance(payload, dict) else {})
-    event_id = str((payload or {}).get("event_id") or request.headers.get("X-Webhook-Event-Id") or "")
+    event_id = str(event.event_id or (payload or {}).get("event_id") or (payload or {}).get("id") or request.headers.get("X-Webhook-Event-Id") or "") if event else ""
     if event is None:
         return jsonify({"success": True, "ignored": True})
-    if event_id and not _deduper().first_time(event_id):
+    if not event_id or len(event_id) > 200:
+        return _err("webhook event id is required", 400, "invalid_event_id")
+    if not _deduper().first_time(event_id):
         return jsonify({"success": True, "duplicate": True})
     messaging.note_webhook(type(event).__name__)
 
@@ -1384,7 +1494,7 @@ def chert_webhook():
         except Exception:  # noqa: BLE001
             log.exception("chert webhook handling failed")
 
-    threading.Thread(target=work, daemon=True, name="chert-webhook").start()
+    _WEBHOOK_WORKERS.submit(work)
     return jsonify({"success": True})
 
 

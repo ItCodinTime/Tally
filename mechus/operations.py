@@ -65,6 +65,8 @@ def _buckets() -> list[tuple[tuple[str, ...], int]]:
         return [(("public_report", ip, token), _int_env("MECHUS_PUBLIC_REPORT_RPM", 120, 1, 10000)), ceiling]
     if path.startswith("/api/estates/walkthrough/"):
         return [(("walkthrough", ip), _int_env("MECHUS_WALKTHROUGH_RPM", 30, 1, 1000))]
+    if path == "/webhooks/chert":
+        return [(("chert_webhook", ip), _int_env("MECHUS_CHERT_WEBHOOK_RPM", 300, 1, 10000))]
     return []
 
 
@@ -116,11 +118,17 @@ def readiness() -> tuple[dict[str, Any], int]:
         checks["disk"] = {"ok": free_mb >= minimum_mb, "free_mb": free_mb, "minimum_mb": minimum_mb}
     except OSError as exc:
         checks["disk"] = {"ok": False, "detail": type(exc).__name__}
+    dispute_key = ((os.getenv("MECHUS_DISPUTE_VERIFICATION_KEY") or "").strip()
+                   or (os.getenv("MECHUS_REPORT_SIGNING_KEY") or "").strip())
     required = {
         "api_key": bool((os.getenv("MECHUS_API_KEY") or "").strip()),
         "cors": bool((os.getenv("MECHUS_CORS_ORIGINS") or "").strip()),
         "public_url": bool((os.getenv("MECHUS_PUBLIC_BASE_URL") or "").strip()),
-        "report_signing": bool((os.getenv("MECHUS_REPORT_SIGNING_KEY") or "").strip()),
+        "report_signing": len((os.getenv("MECHUS_REPORT_SIGNING_KEY") or "").strip()) >= 32,
+        "dispute_verification": len(dispute_key) >= 32,
+        "chert_signing": bool((os.getenv("MECHUS_CHERT_SIGNING_SECRET") or "").strip()),
+        "chert_tenant": bool((os.getenv("MECHUS_CHERT_TENANT") or "").strip()),
+        "chert_webhook": bool((os.getenv("MECHUS_CHERT_WEBHOOK_SECRET") or "").strip()),
     }
     checks["configuration"] = {"ok": all(required.values()), "configured": required}
     strict = os.getenv("MECHUS_STRICT_READINESS", "0") == "1"
@@ -182,6 +190,8 @@ def register(app: Flask) -> None:
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Permissions-Policy", "geolocation=(), payment=(), usb=()")
+        if request.path.startswith("/api/estates/public/") and "/asset/" not in request.path:
+            response.headers["Cache-Control"] = "no-store, private"
         forwarded_https = (os.getenv("MECHUS_TRUST_PROXY", "0") == "1"
                            and (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip() == "https")
         if request.is_secure or forwarded_https:

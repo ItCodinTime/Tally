@@ -7,6 +7,7 @@ This server allows the dashboard to trigger Mechus to join meetings automaticall
 from __future__ import annotations
 
 import atexit
+import hmac
 import json
 import logging
 import os
@@ -918,8 +919,10 @@ def _require_api_key():
     # Public share previews (OG/Twitter crawlers do not send API keys)
     if request.path.startswith("/share/"):
         return None
-    key = request.headers.get("X-API-Key") or (request.headers.get("Authorization") or "").replace("Bearer ", "").strip()
-    if key != _API_KEY:
+    authorization = (request.headers.get("Authorization") or "").strip()
+    bearer = authorization.removeprefix("Bearer ").strip() if authorization.startswith("Bearer ") else ""
+    key = (request.headers.get("X-API-Key") or bearer).strip()
+    if not hmac.compare_digest(key.encode("utf-8"), _API_KEY.encode("utf-8")):
         return jsonify({"error": "Unauthorized", "message": "Missing or invalid API key"}), 401
     return None
 

@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
-import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,9 +66,11 @@ class EventDeduper:
         self.dir.mkdir(parents=True, exist_ok=True)
 
     def first_time(self, event_id: str) -> bool:
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", event_id or "")[:160]
-        if not safe:
+        if not event_id:
             return True
+        # Hashing avoids both path traversal and collisions introduced by
+        # replacing provider-controlled punctuation in marker filenames.
+        safe = hashlib.sha256(event_id.encode("utf-8")).hexdigest()
         try:
             fd = os.open(self.dir / safe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
@@ -127,17 +128,18 @@ def parse_event(payload: dict[str, Any]) -> InboundMessage | InboundReaction | N
             return None
         texts: list[str] = []
         atts: list[InboundAttachment] = []
-        for part in msg.get("parts") or []:
+        parts = msg.get("parts") if isinstance(msg.get("parts"), list) else []
+        for part in parts[:50]:
             if not isinstance(part, dict):
                 continue
             if part.get("type") == "text" and part.get("value"):
-                texts.append(str(part["value"]))
+                texts.append(str(part["value"])[:10000])
             elif part.get("type") == "media" and part.get("attachment_id"):
                 size = part.get("size_bytes")
                 atts.append(InboundAttachment(
                     attachment_id=str(part["attachment_id"]),
                     mime_type=str(part.get("mime_type") or ""),
-                    filename=str(part.get("filename") or ""),
+                    filename=str(part.get("filename") or "")[:255],
                     size_bytes=int(size) if isinstance(size, (int, float)) else None,
                 ))
         return InboundMessage(
@@ -147,8 +149,8 @@ def parse_event(payload: dict[str, Any]) -> InboundMessage | InboundReaction | N
             sender=_handle(msg.get("sender_handle")),
             is_group=bool(chat.get("is_group")),
             participants=[_handle(h) for h in chat.get("handles") or [] if _handle(h)],
-            text="\n".join(texts).strip(),
-            attachments=atts,
+            text="\n".join(texts).strip()[:20000],
+            attachments=atts[:20],
             sent_at=str(msg.get("sent_at") or ""),
             line=_handle(chat.get("owner_handle")),
         )

@@ -242,12 +242,26 @@ class ChertClient:
         return attachment_id
 
     def download_attachment(self, attachment_id: str) -> tuple[bytes, str]:
+        try:
+            max_mb = max(1, min(100, int(os.getenv("MECHUS_CHERT_MAX_ATTACHMENT_MB", "25"))))
+        except ValueError:
+            max_mb = 25
+        max_bytes = max_mb * 1024 * 1024
         url = f"{self.config.base_url}/attachments/{attachment_id}/content"
         req = urllib.request.Request(url, method="GET", headers={k: v for k, v in self._headers(b"").items() if k != "content-type"})
         try:
             with self._open(req, timeout=max(self.timeout_s, 60)) as resp:
                 ctype = resp.headers.get("content-type", "application/octet-stream") if hasattr(resp, "headers") else "application/octet-stream"
-                return resp.read(), ctype
+                length = resp.headers.get("content-length", "") if hasattr(resp, "headers") else ""
+                try:
+                    if length and int(length) > max_bytes:
+                        raise ChertError("Chert attachment exceeds the configured size limit", status=413)
+                except ValueError:
+                    pass
+                data = resp.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise ChertError("Chert attachment exceeds the configured size limit", status=413)
+                return data, ctype
         except urllib.error.HTTPError as exc:
             raise ChertError(f"Chert download failed: HTTP {exc.code}", status=exc.code) from None
 

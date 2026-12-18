@@ -469,6 +469,11 @@ def create_inspection(pid: str, data: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("compare_to must be an inspection of the same property")
         if occupancy_id and base.get("occupancy_id") and base.get("occupancy_id") != occupancy_id:
             raise ValueError("compare_to must belong to the same occupancy")
+    try:
+        share_ttl_days = max(1, min(3650, int(os.getenv("MECHUS_REPORT_LINK_TTL_DAYS", "90"))))
+    except ValueError:
+        share_ttl_days = 90
+    created_at = now()
     insp = {
         "schema_version": SCHEMA_VERSION,
         "id": new_id("i"),
@@ -500,8 +505,11 @@ def create_inspection(pid: str, data: dict[str, Any]) -> dict[str, Any]:
         "summary_text": "",
         "audio": {},
         "share_token": secrets.token_urlsafe(18),
+        "share_created_at": created_at,
+        "share_expires_at": created_at + share_ttl_days * 86400,
+        "share_revoked_at": None,
         "reviewed": False,
-        "created_at": now(),
+        "created_at": created_at,
         "processed_at": None,
         "warnings": [],
         "record_revision": 1,
@@ -530,7 +538,71 @@ def inspection_for_token(token: str) -> dict[str, Any] | None:
     except OSError:
         return None
     insp = get_inspection(iid)
-    return insp if insp and insp.get("share_token") == token else None
+    if not insp or insp.get("share_token") != token or insp.get("share_revoked_at"):
+        return None
+    expires_at = float(insp.get("share_expires_at") or 0)
+    return insp if not expires_at or expires_at > now() else None
+
+
+def rotate_share_token(iid: str, *, ttl_days: int | None = None) -> dict[str, Any]:
+    """Revoke the current bearer URL and issue a new expiring report URL."""
+    if ttl_days is None:
+        try:
+            ttl_days = int(os.getenv("MECHUS_REPORT_LINK_TTL_DAYS", "90"))
+        except ValueError:
+            ttl_days = 90
+    ttl_days = max(1, min(3650, int(ttl_days)))
+    with _lock:
+        insp = get_inspection(iid)
+        if insp is None:
+            raise KeyError(iid)
+        old = str(insp.get("share_token") or "")
+        if old:
+            (base_dir() / "shares" / old).unlink(missing_ok=True)
+        issued = now()
+        token = secrets.token_urlsafe(18)
+        insp.update(
+            share_token=token,
+            share_created_at=issued,
+            share_expires_at=issued + ttl_days * 86400,
+            share_revoked_at=None,
+            record_revision=int(insp.get("record_revision") or 0) + 1,
+            updated_at=issued,
+        )
+        _atomic_write_json(_inspection_path(iid), insp)
+        shares = base_dir() / "shares"
+        shares.mkdir(parents=True, exist_ok=True)
+        (shares / token).write_text(iid, encoding="utf-8")
+        return insp
+
+
+def revoke_share_token(iid: str) -> dict[str, Any]:
+    """Immediately invalidate a public report URL without deleting the report."""
+    with _lock:
+        insp = get_inspection(iid)
+        if insp is None:
+            raise KeyError(iid)
+        token = str(insp.get("share_token") or "")
+        if token:
+            (base_dir() / "shares" / token).unlink(missing_ok=True)
+        revoked = now()
+        insp.update(
+            share_revoked_at=revoked,
+            record_revision=int(insp.get("record_revision") or 0) + 1,
+            updated_at=revoked,
+        )
+        _atomic_write_json(_inspection_path(iid), insp)
+        return insp
+
+
+def ensure_share_token(iid: str) -> dict[str, Any]:
+    insp = get_inspection(iid)
+    if insp is None:
+        raise KeyError(iid)
+    expires_at = float(insp.get("share_expires_at") or 0)
+    if insp.get("share_revoked_at") or (expires_at and expires_at <= now()):
+        return rotate_share_token(iid)
+    return insp
 
 
 def list_inspections(pid: str) -> list[dict[str, Any]]:
@@ -653,12 +725,15 @@ def property_for_handle(handle: str) -> str:
     """Route a 1:1 message to a property by the sender's phone (landlord/tenant/contractor)."""
     if not handle:
         return ""
+    matches: list[str] = []
     for prop in list_properties():
         people = [prop.get("landlord") or {}, prop.get("tenant") or {}, *(prop.get("contractors") or []),
                   *list_residents(prop["id"])]
         if any(_same_handle(p.get("phone", ""), handle) for p in people if isinstance(p, dict)):
-            return prop["id"]
-    return ""
+            matches.append(prop["id"])
+    # A direct message from a handle attached to multiple properties needs an
+    # already-linked chat; choosing the first property would cross-file evidence.
+    return matches[0] if len(matches) == 1 else ""
 
 
 def _same_handle(a: str, b: str) -> bool:
@@ -688,6 +763,7 @@ def role_for_handle(prop: dict[str, Any], handle: str) -> str:
 
 def delete_inspection(iid: str) -> None:
     import shutil
+    from mechus.estates import disputes
 
     insp = get_inspection(iid)
     if insp is None:
@@ -698,6 +774,7 @@ def delete_inspection(iid: str) -> None:
             shutil.rmtree(d, ignore_errors=True)
         for f in audio_dir().glob(f"{iid}-*.wav"):
             f.unlink(missing_ok=True)
+        disputes.delete_for_inspection(iid)
         (base_dir() / "shares" / str(insp.get("share_token") or "x")).unlink(missing_ok=True)
         _inspection_path(iid).unlink(missing_ok=True)
         # Later move-outs that compared against this one lose their baseline link, not their data.

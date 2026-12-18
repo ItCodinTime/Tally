@@ -25,16 +25,31 @@ h1 { font: 400 44px/1.05 var(--serif); margin: 26px 0 6px; letter-spacing: -.01e
 .summary { font: 400 20px/1.45 var(--serif); color: var(--ink-2); margin: 18px 0; }
 audio { width: 100%; margin: 6px 0 12px; }
 h2 { font: 400 26px var(--serif); margin: 34px 0 12px; }
-.f { display: grid; grid-template-columns: 300px 1fr; gap: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; margin-bottom: 14px; break-inside: avoid; }
-.imgs { display: grid; gap: 2px; background: var(--line); }
-.imgs img { width: 100%; display: block; aspect-ratio: 4/3; object-fit: cover; }
-.imgs .cap { font-size: 11px; color: var(--muted); background: var(--surface-2); padding: 3px 8px; }
+.f { display: grid; grid-template-columns: minmax(0, 400px) 1fr; gap: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; margin-bottom: 14px; break-inside: avoid; }
+.imgs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; background: var(--line); align-self: start; }
+.imgs figure { margin: 0; background: var(--surface-2); }
+.imgs img { width: 100%; display: block; aspect-ratio: 4/3; object-fit: cover; cursor: zoom-in; }
+.imgs figcaption { font-size: 11px; color: var(--muted); padding: 3px 8px; }
 .fb { padding: 16px 18px 16px 0; display: flex; flex-direction: column; gap: 8px; }
 .tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .tag { height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--gray); color: var(--muted); display: inline-flex; align-items: center; }
 .tag.red { background: var(--red-soft); color: var(--red); } .tag.amber { background: var(--amber-soft); color: var(--amber); } .tag.green { background: var(--green-soft); color: var(--green); } .tag.blue { background: var(--blue-soft); color: var(--accent); }
 .cost { font-weight: 600; margin-top: auto; }
 .resp { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.resp-summary { font-size: 12.5px; color: var(--ink-2); background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
+.rform { display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--surface-2); }
+.rform strong { font-size: 13px; }
+.rform label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.rform input[type=text], .rform textarea { font: inherit; font-weight: 400; font-size: 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); width: 100%; }
+.rform textarea { min-height: 76px; resize: vertical; }
+.rform .check { display: flex; grid-template-columns: none; gap: 8px; align-items: flex-start; font-weight: 400; }
+.rform .check input { margin-top: 3px; }
+.rform .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.rform .err { color: var(--red); font-size: 12.5px; min-height: 0; }
+button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+button:disabled { opacity: .55; cursor: default; }
+.lightbox { position: fixed; inset: 0; background: rgba(10, 14, 18, .88); display: grid; place-items: center; z-index: 10; cursor: zoom-out; padding: 16px; }
+.lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; }
 button { font: inherit; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; font-weight: 600; font-size: 12.5px; }
 button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .audit { font-size: 12px; color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
@@ -45,14 +60,15 @@ button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); 
 .toolbar a { height: 34px; display: inline-flex; align-items: center; padding: 0 13px; border-radius: 8px; border: 1px solid var(--line); color: var(--ink); background: var(--surface); text-decoration: none; font-weight: 600; font-size: 12.5px; }
 .toolbar a.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
 .record { margin: 20px 0; padding: 14px 16px; border: 1px solid var(--line); background: var(--surface); border-radius: 12px; display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; }
-.record strong { display: block; font-size: 13px; }.record .meta { color: var(--muted); font-size: 11.5px; margin-top: 3px; word-break: break-word; }
+.record strong { display: block; font-size: 13px; }
+.record .hash { color: var(--muted); font-size: 11px; margin-top: 3px; } .record .hash code { font: 10.5px ui-monospace, Menlo, monospace; word-break: break-all; }.record .meta { color: var(--muted); font-size: 11.5px; margin-top: 3px; word-break: break-word; }
 .record .state { border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; background: var(--amber-soft); color: var(--amber); }
 .record .state.finalized { background: var(--green-soft); color: var(--green); }.record .state.newer_draft { background: var(--red-soft); color: var(--red); }
 .fid { font: 10.5px ui-monospace, Menlo, monospace; color: var(--muted); }
 .coverage { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }.coverage li { margin: 4px 0; }
 .legal { border-left: 3px solid var(--accent); padding: 10px 14px; background: var(--blue-soft); color: var(--ink-2); font-size: 12px; margin-top: 24px; }
-@media (max-width: 720px) { .tiles { grid-template-columns: repeat(2, 1fr); } .f { grid-template-columns: 1fr; } .fb { padding: 0 16px 16px; } h1 { font-size: 34px; } }
-@media print { body { background: #fff; } .toolbar, .resp, audio { display: none !important; } .wrap { padding: 0; } .f, .tile, .audit { border-color: #ddd; } }
+@media (max-width: 720px) { .wrap { padding: 24px 16px 60px; } .tiles { grid-template-columns: repeat(2, 1fr); } .f { grid-template-columns: 1fr; } .fb { padding: 0 16px 16px; } h1 { font-size: 34px; } .record { grid-template-columns: 1fr; } .record .state { justify-self: start; } }
+@media print { body { background: #fff; } .toolbar, .resp, .rform, audio { display: none !important; } .wrap { padding: 0; } .f, .tile, .audit { border-color: #ddd; } }
 </style>
 <link rel="stylesheet" href="../static/css/minimal.css">
 </head>

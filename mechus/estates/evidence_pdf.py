@@ -30,6 +30,27 @@ def _iso_text(ts: Any) -> str:
         return str(ts or "")
 
 
+def _when(value: Any) -> str:
+    """ISO-8601 (as stored in the manifest) to a readable UTC time."""
+    text = str(value or "")
+    if not text:
+        return ""
+    try:
+        from datetime import UTC, datetime
+
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(UTC)
+        return f"{parsed:%B} {parsed.day}, {parsed:%Y} at {parsed:%H:%M} UTC"
+    except ValueError:
+        return text
+
+
+_SIGNING_LABELS = {
+    "hmac-sha256": "HMAC-SHA256 integrity seal (operator key)",
+    "unsigned": "Not signed (no signing key configured)",
+    "not finalized": "Not finalized",
+}
+
+
 def filename(manifest: dict[str, Any], version: int | None = None) -> str:
     record = manifest.get("record") or {}
     prop = manifest.get("property") or {}
@@ -85,8 +106,9 @@ def render(manifest: dict[str, Any], *, version: int | None = None,
         if pdf.get_y() + height > pdf.h - 19:
             pdf.add_page()
 
-    def heading(title: str, subtitle: str = "") -> None:
-        room_for(16)
+    def heading(title: str, subtitle: str = "", keep_with: float = 12) -> None:
+        # Keep the heading on the same page as the start of its content.
+        room_for(16 + (6 if subtitle else 0) + keep_with)
         pdf.ln(4)
         pdf.set_text_color(*navy)
         pdf.set_font("Helvetica", "B", 13)
@@ -157,13 +179,13 @@ def render(manifest: dict[str, Any], *, version: int | None = None,
     key_value("Resident", occupancy.get("resident_name") or "Not recorded")
     key_value("Occupancy", " - ".join(x for x in [occupancy.get("academic_term"), occupancy.get("space_label"), occupancy.get("bed_label")] if x) or "Not recorded")
     key_value("Inspection", str(record.get("kind") or "").replace("_", "-").title())
-    key_value("Processed", record.get("processed_at") or "")
+    key_value("Processed", _when(record.get("processed_at")) or "Not recorded")
     key_value("Record ID", record_id)
-    key_value("Revision", record.get("record_revision"))
+    key_value("Record revision", record.get("record_revision"))
     key_value("Report version", version or "Draft")
     if manifest_sha256:
         key_value("Manifest SHA-256", manifest_sha256)
-    key_value("Integrity signing", signing.replace("_", " ").title())
+    key_value("Integrity signing", _SIGNING_LABELS.get(signing, signing))
 
     heading("Executive summary")
     paragraph(manifest.get("summary") or "No narrative summary was recorded.", size=10.5)
@@ -191,7 +213,10 @@ def render(manifest: dict[str, Any], *, version: int | None = None,
         pdf.cell(col - 6, 4, label)
     pdf.set_y(y + 22)
 
-    heading("Findings", "Included findings are human-confirmed or otherwise not dismissed. Each carries a stable finding ID.")
+    first_has_image = bool(findings) and any(
+        isinstance(findings[0].get(side), dict) and findings[0][side].get("image") for side in ("before", "after"))
+    heading("Findings", "Included findings are human-confirmed or otherwise not dismissed. Each carries a stable finding ID.",
+            keep_with=48 if first_has_image else 28)
     if not findings:
         paragraph("No included findings were recorded.", color=muted)
     for index, finding in enumerate(findings, 1):
@@ -199,7 +224,8 @@ def render(manifest: dict[str, Any], *, version: int | None = None,
         after = finding.get("after") if isinstance(finding.get("after"), dict) else {}
         has_before = bool(before.get("image"))
         image_count = 2 if has_before and after.get("image") else 1
-        height = 58 if (before.get("image") or after.get("image")) else 34
+        # Image rows are 36mm tall; text-only findings take what their text needs.
+        height = 40 if (before.get("image") or after.get("image")) else 18
         room_for(height + 8)
         y = pdf.get_y()
         image_w = 48 if image_count == 1 else 36
@@ -291,7 +317,7 @@ def render(manifest: dict[str, Any], *, version: int | None = None,
         paragraph(attestation.get("statement") or "")
         key_value("Records custodian", attestation.get("custodian_name") or "")
         key_value("Title / role", attestation.get("custodian_title") or "")
-        key_value("Attested", attestation.get("attested_at") or "")
+        key_value("Attested", _when(attestation.get("attested_at")))
         if attestation.get("notes"):
             key_value("Notes", attestation.get("notes"))
     else:
