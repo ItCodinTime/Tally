@@ -15,6 +15,18 @@ Set all of the following through a secret manager or deployment environment:
 - Provider credentials for LiveKit, Chert, Twilio, the selected AI provider, and ElevenLabs
 - A persistent, encrypted volume mounted at `MECHUS_ESTATES_DIR`
 
+## Staff sign-in
+
+Dashboard users sign in with their own email and password. Sign-in switches on as soon as one active staff account exists:
+
+- Create the first admin with `python -m mechus.estates.auth create-admin --email you@example.com` (prompts for a password of 10+ characters), or set `MECHUS_ADMIN_EMAIL` and `MECHUS_ADMIN_PASSWORD` for the first start and remove them afterwards. Admins add, disable and reset staff from Settings.
+- Accounts live in `MECHUS_ESTATES_DIR/auth/staff/` with scrypt password hashes. Sessions are server-side (`auth/sessions/`, stored as SHA-256 of the cookie value) and last 7 days, or 24 hours without use. Disabling an account or changing its password ends its sessions immediately.
+- The `tally_session` cookie is HttpOnly and SameSite=Lax, and Secure over HTTPS. When `MECHUS_CORS_ORIGINS` is set (a dashboard on another origin) it is SameSite=None; Secure.
+- Cookie-authenticated writes must send `X-Tally-Request: 1` (the dashboard does); cross-site forms cannot, which blocks CSRF.
+- Five wrong passwords for one email (or twenty from one address) within 15 minutes block further attempts for the rest of the window.
+- `MECHUS_API_KEY` keeps working for workers, scripts and the internal walkthrough join. Keep it set in production.
+- Finding reviews record `reviewed_by`, and finalized reports record the signed-in account next to the custodian's attestation.
+
 Terminate TLS at the ingress and forward requests to Gunicorn. Set `MECHUS_TRUST_PROXY=1` only when the application is exclusively behind a trusted proxy that replaces `X-Forwarded-For`.
 
 ## Health and monitoring

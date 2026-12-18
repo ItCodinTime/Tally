@@ -131,6 +131,14 @@ def readiness() -> tuple[dict[str, Any], int]:
         "chert_webhook": bool((os.getenv("MECHUS_CHERT_WEBHOOK_SECRET") or "").strip()),
     }
     checks["configuration"] = {"ok": all(required.values()), "configured": required}
+    try:
+        from mechus.estates import auth
+
+        active = sum(1 for s in auth.list_staff() if s.get("active"))
+        # Informational: without staff accounts the dashboard is reached with the shared API key.
+        checks["staff_sign_in"] = {"ok": True, "enabled": active > 0, "active_accounts": active}
+    except Exception as exc:  # noqa: BLE001
+        checks["staff_sign_in"] = {"ok": True, "enabled": False, "detail": type(exc).__name__}
     strict = os.getenv("MECHUS_STRICT_READINESS", "0") == "1"
     essential_ok = bool(checks["storage"]["ok"] and checks["disk"]["ok"])
     ready = essential_ok and (checks["configuration"]["ok"] or not strict)

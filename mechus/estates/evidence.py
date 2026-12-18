@@ -324,7 +324,8 @@ def _write_new_version(iid: str, artifact: dict[str, Any]) -> int:
     raise RuntimeError("Could not allocate a report version")
 
 
-def finalize(iid: str, data: dict[str, Any], *, remote_addr: str = "", user_agent: str = "") -> dict[str, Any]:
+def finalize(iid: str, data: dict[str, Any], *, remote_addr: str = "", user_agent: str = "",
+             account: dict[str, Any] | None = None) -> dict[str, Any]:
     insp = store.get_inspection(iid)
     if insp is None:
         raise KeyError(iid)
@@ -351,6 +352,9 @@ def finalize(iid: str, data: dict[str, Any], *, remote_addr: str = "", user_agen
         # evidence artifacts. Request IDs remain available in operational logs.
         "network_context_recorded": bool(remote_addr or user_agent),
     }
+    if account and account.get("actor_id"):
+        # The staff account that was signed in when the custodian attested.
+        attestation["signed_in_account"] = {"id": account["actor_id"], "email": account.get("actor_email") or ""}
     manifest = build_manifest(insp, generated_at=at, attestation=attestation)
     verification = integrity_summary(manifest)
     if verification["status"] != "verified":

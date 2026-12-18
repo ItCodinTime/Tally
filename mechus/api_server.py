@@ -7,7 +7,6 @@ This server allows the dashboard to trigger Mechus to join meetings automaticall
 from __future__ import annotations
 
 import atexit
-import hmac
 import json
 import logging
 import os
@@ -901,30 +900,29 @@ def _apply_speaker_map_to_segments(segments: object, mapping: dict[str, str]) ->
     return out
 
 
-@app.before_request
-def _require_api_key():
-    """If MECHUS_API_KEY is set, require it on all routes except /health and /ready."""
-    if not _API_KEY:
-        return None
-    if request.path in ("/health", "/ready", "/metrics", "/callback", "/", "/dashboard", "/meetings", "/welcome", "/api/waitlist", "/favicon.ico"):
-        # The dashboard pages are public; they send the key on every API call.
-        return None
-    if request.path.startswith("/static/"):
-        return None
+_PUBLIC_PAGE_PATHS = ("/health", "/ready", "/metrics", "/callback", "/", "/dashboard", "/meetings", "/welcome",
+                      "/api/waitlist", "/favicon.ico")
+
+
+def _is_public_path(path: str) -> bool:
     from mechus.estates.routes import PUBLIC_PATHS, PUBLIC_PREFIXES
 
-    if request.path in PUBLIC_PATHS or request.path.startswith(PUBLIC_PREFIXES):
-        # Public share links + the Chert webhook (verified by its own HMAC signature).
-        return None
-    # Public share previews (OG/Twitter crawlers do not send API keys)
-    if request.path.startswith("/share/"):
-        return None
-    authorization = (request.headers.get("Authorization") or "").strip()
-    bearer = authorization.removeprefix("Bearer ").strip() if authorization.startswith("Bearer ") else ""
-    key = (request.headers.get("X-API-Key") or bearer).strip()
-    if not hmac.compare_digest(key.encode("utf-8"), _API_KEY.encode("utf-8")):
-        return jsonify({"error": "Unauthorized", "message": "Missing or invalid API key"}), 401
-    return None
+    # Dashboard pages and static files are public (they call the API with a session or key);
+    # report share links, walkthrough links and the Chert webhook carry their own credentials;
+    # /share/ previews are fetched by link-preview crawlers.
+    return (path in _PUBLIC_PAGE_PATHS or path.startswith("/static/") or path in PUBLIC_PATHS
+            or path.startswith(PUBLIC_PREFIXES) or path.startswith("/share/"))
+
+
+@app.before_request
+def _require_auth():
+    """Every API route needs a staff session or MECHUS_API_KEY, once either is configured.
+
+    With no staff accounts and no API key (local development) everything stays open.
+    """
+    from mechus.estates import auth_routes
+
+    return auth_routes.gate(_API_KEY, _is_public_path(request.path))
 
 
 # Global state - support multiple concurrent meetings

@@ -19,7 +19,7 @@ from flask import Blueprint, Response, current_app, jsonify, redirect, request, 
 
 from mechus.chert.client import ChertError, REACTIONS
 from mechus.chert.webhooks import EventDeduper, InboundMessage, InboundReaction, parse_event, verify_signature
-from mechus.estates import ai, costs, disputes, evidence, evidence_pdf, media, messaging, outbox, pipeline, sample, sms, store
+from mechus.estates import ai, auth_routes, costs, disputes, evidence, evidence_pdf, media, messaging, outbox, pipeline, sample, sms, store
 
 log = logging.getLogger(__name__)
 
@@ -957,6 +957,7 @@ def _review_one(i: dict[str, Any], fid: str, data: dict[str, Any]) -> None:
     if data.keys() & {"review", "category", "cost_low", "cost_high"}:
         # A resident dispute counts as answered once staff review the finding after it.
         f["reviewed_at"] = store.now()
+        f["reviewed_by"] = auth_routes.actor()["actor_name"]
     if "responsibility" in data:
         value = data["responsibility"] if isinstance(data["responsibility"], dict) else {}
         scope = str(value.get("scope") or "undetermined")
@@ -1044,6 +1045,7 @@ def finalize_report(iid: str):
         _body(),
         remote_addr=request.remote_addr or "",
         user_agent=request.headers.get("User-Agent") or "",
+        account=auth_routes.actor(),
     )
     return {
         "artifact": artifact,
@@ -1903,6 +1905,9 @@ def chert_webhook():
 def register(app) -> None:
     app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
     app.register_blueprint(bp)
+    from mechus.estates.auth_routes import bp as auth_bp
+
+    app.register_blueprint(auth_bp)
     try:
         outbox.start()  # resume sends that were pending when the server stopped
     except Exception:  # noqa: BLE001
