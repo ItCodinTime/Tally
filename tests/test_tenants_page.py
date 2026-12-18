@@ -27,13 +27,19 @@ def _status(notes, mid, status, inspection=None, **extra):
         json.dumps({"status": status, "meeting_id": mid, "inspection": inspection, **extra}), encoding="utf-8")
 
 
-def test_tenants_is_the_first_dashboard_tab(client):
+def test_residents_follow_home_in_the_dashboard_nav(client):
+    from pathlib import Path
+
     c, _ = client
-    r = c.get("/tenants")
-    assert r.status_code in (301, 302) and r.headers["Location"].endswith("/dashboard#/tenants")
-    page = c.get("/dashboard").data
-    assert b'const NAV = [["tenants", "Residents"]' in page
-    assert b"recipient_not_verified" in page and b"call-error" in page
+    for path in ("/tenants", "/residents"):
+        r = c.get(path)
+        assert r.status_code in (301, 302) and r.headers["Location"].endswith("/dashboard#/residents")
+    app = Path(__file__).resolve().parents[1] / "mechus/static/app"
+    assert 'export const NAV = [["home", "Home", "inbox"], ["residents", "Residents", "users"]' in (app / "ui/nav.js").read_text()
+    # Old #/tenants links still land on the residents view.
+    assert 'tenants: "residents"' in (app / "core/router.js").read_text()
+    assert "recipient_not_verified" in (app / "core/calls.js").read_text()
+    assert "call-error" in (app / "views/residents.js").read_text()
 
 
 def test_tenant_rows_show_the_latest_check_of_each_kind(client):

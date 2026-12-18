@@ -102,13 +102,13 @@ def page_properties():
 @bp.get("/tenants")
 def page_tenants():
     """Legacy URL for the resident roster."""
-    return redirect("/dashboard#/tenants")
+    return redirect("/dashboard#/residents")
 
 
 @bp.get("/residents")
 def page_residents():
-    """Residents live in the dashboard as its first tab."""
-    return redirect("/dashboard#/tenants")
+    """Residents live in the dashboard."""
+    return redirect("/dashboard#/residents")
 
 
 @bp.get("/walkthrough/<token>")

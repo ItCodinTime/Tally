@@ -15,6 +15,7 @@ from werkzeug.exceptions import MethodNotAllowed, NotFound  # noqa: E402
 from mechus import api_server as api  # noqa: E402
 
 DASHBOARD_HTML = os.path.join(os.path.dirname(api.__file__), "static", "properties.html")
+APP_DIR = os.path.join(os.path.dirname(api.__file__), "static", "app")
 MEETING_HTML = os.path.join(os.path.dirname(api.__file__), "static", "dashboard.html")
 
 
@@ -33,30 +34,53 @@ def client(tmp_path, monkeypatch):
         api._active_sessions.update(saved)
 
 
+def _app_source(name: str) -> str:
+    with open(os.path.join(APP_DIR, name), encoding="utf-8") as f:
+        return f.read()
+
+
+def _all_app_sources() -> str:
+    parts = []
+    for root, _dirs, files in os.walk(APP_DIR):
+        for name in sorted(files):
+            if name.endswith(".js"):
+                with open(os.path.join(root, name), encoding="utf-8") as f:
+                    parts.append(f.read())
+    return "\n".join(parts)
+
+
 def test_dashboard_served(client):
     r = client.get("/dashboard")
     assert r.status_code == 200
     assert r.mimetype == "text/html"
-    assert b"<title>Mechus \xc2\xb7 Property dashboard</title>" in r.data
+    assert b"<title>Tally \xc2\xb7 Student housing dashboard</title>" in r.data
+    assert b'<script type="module" src="/static/app/main.js"></script>' in r.data
+    assert b'href="/static/css/tally.css"' in r.data
+    # Every module the shell loads is served publicly (the API stays protected).
+    assert client.get("/static/app/main.js").status_code == 200
 
 
-def test_meetings_are_native_dashboard_tab(client):
-    r = client.get("/dashboard")
-    assert r.status_code == 200
-    assert b'["meetings", "Meetings"]' in r.data
-    assert b"async function viewMeetings()" in r.data
-    assert b'api("/api/join-meeting"' in r.data
-    assert b'api("/api/stop"' in r.data
-    assert b"Send Mechus to a meeting" in r.data
+def test_navigation_is_built_around_the_review_queue():
+    nav = _app_source("ui/nav.js")
+    assert 'export const NAV = [["home", "Home", "inbox"], ["residents", "Residents", "users"]' in nav
+    for key in ("units", "inspections", "reports", "settings"):
+        assert f'["{key}", ' in nav
+    assert '"meetings"' not in nav.split("export const NAV", 1)[1].split("\n", 1)[0]
 
 
-def test_dashboard_uses_imessage_as_the_real_chat(client):
-    r = client.get("/dashboard")
-    assert r.status_code == 200
-    assert b'["messages", "iMessage"]' in r.data
-    assert b"The conversation lives in Messages" in r.data
-    assert b'href: "sms:"' in r.data
-    assert b"Keep tenant and landlord conversations in the Messages app" in r.data
+def test_meeting_assistant_is_kept_off_the_main_nav():
+    meetings = _app_source("views/meetings.js")
+    assert 'api("/api/join-meeting"' in meetings
+    assert 'api("/api/stop"' in meetings
+    assert "Send the assistant to a meeting" in meetings
+    assert "meetings:" in _app_source("core/router.js")
+
+
+def test_unit_page_uses_imessage_as_the_real_chat():
+    unit = _app_source("views/unit.js")
+    assert "The conversation lives in Messages" in unit
+    assert 'href: "sms:"' in unit
+    assert "Messages app" in unit
 
 
 def test_meeting_workspace_served(client):
@@ -148,7 +172,7 @@ def test_session_memory_unknown_session(client):
 
 def _dashboard_api_paths() -> set[str]:
     with open(DASHBOARD_HTML, encoding="utf-8") as f:
-        src = f.read()
+        src = f.read() + "\n" + _all_app_sources()
     raw = re.findall(r"""["'`](/(?:api|health)[^"'`]*)["'`]""", src)
     paths = set()
     for p in raw:
@@ -161,8 +185,10 @@ def _dashboard_api_paths() -> set[str]:
 def test_every_dashboard_endpoint_exists():
     paths = _dashboard_api_paths()
     # Sanity: the scan found the endpoints the page depends on.
-    for expected in ("/api/join-meeting", "/api/status", "/api/stop",
-                     "/api/meetings/list", "/api/estates/overview", "/api/estates/properties"):
+    for expected in ("/api/join-meeting", "/api/status", "/api/stop", "/api/meetings/list",
+                     "/api/estates/overview", "/api/estates/properties", "/api/estates/inspections",
+                     "/api/estates/residents", "/api/estates/walkthrough-links/bulk", "/api/estates/roster/import",
+                     "/api/auth/me", "/api/auth/login", "/api/auth/logout", "/api/auth/staff"):
         assert expected in paths, expected
     adapter = api.app.url_map.bind("localhost")
     missing = []

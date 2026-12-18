@@ -89,6 +89,10 @@ def _require_admin() -> dict[str, Any]:
     staff = getattr(g, "staff", None)
     if getattr(g, "auth_via", "") == "api_key":
         return {}
+    if not staff and not auth.enabled():
+        # Sign-in is off, so the caller already passed the gate with full access
+        # (open local server or API key); let them create the first admin.
+        return {}
     if not staff or staff.get("role") != "admin":
         raise PermissionError("Only admins can manage staff accounts")
     return staff
@@ -153,8 +157,9 @@ def staff_create():
     try:
         _require_admin()
         d = _body()
+        first = not auth.enabled()
         staff = auth.create_staff(str(d.get("email") or ""), str(d.get("password") or ""),
-                                  name=str(d.get("name") or ""), role=str(d.get("role") or "staff"))
+                                  name=str(d.get("name") or ""), role="admin" if first else str(d.get("role") or "staff"))
     except PermissionError as exc:
         return _json({"error": str(exc), "code": "forbidden"}, 403)
     except ValueError as exc:

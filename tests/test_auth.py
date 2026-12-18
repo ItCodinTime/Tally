@@ -178,3 +178,12 @@ def test_review_records_who_reviewed(server, admin):
     store.update_inspection(iid, lambda i: i.update(status="ready", findings=[f], totals=costs.totals([f])))
     r = c.patch(f"/api/estates/inspections/{iid}/findings/f0", json={"review": "confirmed"}, headers=H)
     assert r.get_json()["inspection"]["findings"][0]["reviewed_by"] == "Dana Ortiz"
+
+
+def test_first_admin_can_be_created_from_settings_while_sign_in_is_off(server):
+    c = server.app.test_client()
+    r = c.post("/api/auth/staff", json={"email": "first@example.com", "password": PASSWORD, "name": "First", "role": "staff"}, headers=H)
+    assert r.status_code == 201 and r.get_json()["staff"]["role"] == "admin"  # the first account is always an admin
+    # Sign-in is now on: the same anonymous caller can't add more.
+    assert c.post("/api/auth/staff", json={"email": "second@example.com", "password": PASSWORD}, headers=H).status_code == 401
+    assert _login(c, email="first@example.com").status_code == 200

@@ -90,7 +90,8 @@ def test_auto_delivery_uses_only_reliable_platform_signals():
 
 def test_dashboard_exposes_auto_apple_android_and_all_delivery_overrides():
     root = Path(__file__).resolve().parents[1]
-    page = (root / "mechus/static/properties.html").read_text(encoding="utf-8")
+    app = root / "mechus/static/app"
+    page = "\n".join((app / name).read_text(encoding="utf-8") for name in ("views/residents.js", "ui/unit-dialog.js", "views/unit.js"))
     assert 'value: "auto", text: "Auto · works on any phone"' in page
     assert 'value: "apple", text: "iPhone · FaceTime"' in page
     assert 'value: "android", text: "Android · secure text link"' in page
