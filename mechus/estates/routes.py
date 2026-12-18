@@ -934,51 +934,91 @@ def process(iid: str):
     return {"started": True, "ai_mode": ai.mode()}
 
 
+def _review_one(i: dict[str, Any], fid: str, data: dict[str, Any]) -> None:
+    """Apply one staff review edit to a finding (caller recomputes totals)."""
+    f = next((x for x in i["findings"] if x["id"] == fid), None)
+    if f is None:
+        raise KeyError(fid)
+    if "review" in data:
+        if data["review"] not in store.REVIEW_STATES:
+            raise ValueError("review must be pending, confirmed or dismissed")
+        f["review"] = data["review"]
+    if "category" in data:
+        if data["category"] not in store.CATEGORIES:
+            raise ValueError("unknown category")
+        f["category"] = data["category"]
+        f["cost"] = costs.estimate(f)
+    if "cost_low" in data or "cost_high" in data:
+        low = max(0, int(data.get("cost_low", f["cost"]["low"])))
+        high = max(low, int(data.get("cost_high", f["cost"]["high"])))
+        f["cost"] = {**f["cost"], "low": low, "high": high, "basis": "Edited by landlord", "chargeable": low > 0 or high > 0}
+    if "note" in data:
+        f["note"] = str(data["note"] or "")[:400]
+    if data.keys() & {"review", "category", "cost_low", "cost_high"}:
+        # A resident dispute counts as answered once staff review the finding after it.
+        f["reviewed_at"] = store.now()
+    if "responsibility" in data:
+        value = data["responsibility"] if isinstance(data["responsibility"], dict) else {}
+        scope = str(value.get("scope") or "undetermined")
+        if scope not in store.RESPONSIBILITY_SCOPES:
+            raise ValueError(f"responsibility scope must be one of {', '.join(store.RESPONSIBILITY_SCOPES)}")
+        resident_ids = [str(x) for x in value.get("resident_ids") or []]
+        valid_residents = {r["id"] for r in store.list_residents(i["property_id"])}
+        if any(rid not in valid_residents for rid in resident_ids):
+            raise ValueError("responsibility residents must belong to this property")
+        if scope == "resident" and len(resident_ids) != 1:
+            raise ValueError("resident responsibility requires exactly one resident")
+        if scope == "shared" and len(resident_ids) < 2:
+            raise ValueError("shared responsibility requires at least two residents")
+        f["responsibility"] = {"scope": scope, "resident_ids": resident_ids}
+
+
+def _retotal(i: dict[str, Any]) -> None:
+    i["totals"] = costs.totals(i["findings"])
+    i["reviewed"] = i["totals"]["pending_review"] == 0
+
+
 @bp.patch("/api/estates/inspections/<iid>/findings/<fid>")
 @api
 def review_finding(iid: str, fid: str):
     data = _body()
 
     def apply(i: dict[str, Any]) -> None:
-        f = next((x for x in i["findings"] if x["id"] == fid), None)
-        if f is None:
-            raise KeyError(fid)
-        if "review" in data:
-            if data["review"] not in store.REVIEW_STATES:
-                raise ValueError("review must be pending, confirmed or dismissed")
-            f["review"] = data["review"]
-        if "category" in data:
-            if data["category"] not in store.CATEGORIES:
-                raise ValueError("unknown category")
-            f["category"] = data["category"]
-            f["cost"] = costs.estimate(f)
-        if "cost_low" in data or "cost_high" in data:
-            low = max(0, int(data.get("cost_low", f["cost"]["low"])))
-            high = max(low, int(data.get("cost_high", f["cost"]["high"])))
-            f["cost"] = {**f["cost"], "low": low, "high": high, "basis": "Edited by landlord", "chargeable": low > 0 or high > 0}
-        if "note" in data:
-            f["note"] = str(data["note"] or "")[:400]
-        if data.keys() & {"review", "category", "cost_low", "cost_high"}:
-            # A resident dispute counts as answered once staff review the finding after it.
-            f["reviewed_at"] = store.now()
-        if "responsibility" in data:
-            value = data["responsibility"] if isinstance(data["responsibility"], dict) else {}
-            scope = str(value.get("scope") or "undetermined")
-            if scope not in store.RESPONSIBILITY_SCOPES:
-                raise ValueError(f"responsibility scope must be one of {', '.join(store.RESPONSIBILITY_SCOPES)}")
-            resident_ids = [str(x) for x in value.get("resident_ids") or []]
-            valid_residents = {r["id"] for r in store.list_residents(i["property_id"])}
-            if any(rid not in valid_residents for rid in resident_ids):
-                raise ValueError("responsibility residents must belong to this property")
-            if scope == "resident" and len(resident_ids) != 1:
-                raise ValueError("resident responsibility requires exactly one resident")
-            if scope == "shared" and len(resident_ids) < 2:
-                raise ValueError("shared responsibility requires at least two residents")
-            f["responsibility"] = {"scope": scope, "resident_ids": resident_ids}
-        i["totals"] = costs.totals(i["findings"])
-        i["reviewed"] = i["totals"]["pending_review"] == 0
+        _review_one(i, fid, data)
+        _retotal(i)
 
     return {"inspection": store.update_inspection(iid, apply)}
+
+
+@bp.patch("/api/estates/inspections/<iid>/findings")
+@api
+def review_findings(iid: str):
+    """Confirm or dismiss many findings at once.
+
+    Only the review state changes here: who is responsible for a charge stays a
+    per-finding decision made in the single-finding route.
+    """
+    data = _body()
+    ids = data.get("finding_ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(x, str) for x in ids):
+        raise ValueError("finding_ids must be a list of 1-500 finding ids")
+    review = data.get("review")
+    if review not in store.REVIEW_STATES:
+        raise ValueError("review must be pending, confirmed or dismissed")
+    if data.keys() - {"finding_ids", "review"}:
+        raise ValueError("Bulk review only changes review; edit costs and responsibility one finding at a time")
+    ids = list(dict.fromkeys(ids))
+
+    def apply(i: dict[str, Any]) -> None:
+        known = {f["id"] for f in i.get("findings") or []}
+        missing = [x for x in ids if x not in known]
+        if missing:
+            raise ValueError("Unknown finding ids: " + ", ".join(missing[:5]))
+        for fid in ids:
+            _review_one(i, fid, {"review": review})
+        _retotal(i)
+
+    return {"inspection": store.update_inspection(iid, apply), "updated": len(ids)}
 
 
 @bp.get("/api/estates/inspections/<iid>/evidence")
@@ -1505,7 +1545,11 @@ def facetime(pid: str):
 @bp.post("/api/estates/properties/<pid>/walkthrough-link")
 @api
 def create_walkthrough_link(pid: str):
-    """Start the LiveKit agent and create a private Android/browser fallback link."""
+    """Create a private Android/browser walkthrough link (the agent starts when the resident opens it)."""
+    return _issue_walkthrough_link(pid, _body())
+
+
+def _issue_walkthrough_link(pid: str, d: dict[str, Any]) -> dict[str, Any]:
     import uuid
 
     from mechus.chert_client import ChertConfig, livekit_sdk_available_reason
@@ -1514,7 +1558,6 @@ def create_walkthrough_link(pid: str):
     prop = store.get_property(pid)
     if prop is None:
         raise KeyError(pid)
-    d = _body()
     send_sms = bool(d.get("send_sms"))
     mode = str(d.get("inspect_mode") or "move_in").strip().lower().replace("-", "_")
     if mode not in ("move_in", "move_out"):
@@ -1600,7 +1643,7 @@ def create_walkthrough_link(pid: str):
             store.append_event(pid, {
                 "kind": "walkthrough_invite_sms", "direction": "out", "actor": "Tally",
                 "text": f"Texted private {mode.replace('_', '-')} walkthrough link",
-                "meeting_id": meeting_id, "occupancy_id": occupancy_id,
+                "meeting_id": meeting_id, "occupancy_id": occupancy_id, "inspect_mode": mode,
                 "message_id": delivery["message_id"], "delivery": delivery["status"],
             })
             result["delivery"] = delivery
@@ -1609,11 +1652,115 @@ def create_walkthrough_link(pid: str):
             store.append_event(pid, {
                 "kind": "walkthrough_invite_sms", "direction": "out", "actor": "Tally",
                 "text": f"Could not text private {mode.replace('_', '-')} walkthrough link",
-                "meeting_id": meeting_id, "occupancy_id": occupancy_id,
+                "meeting_id": meeting_id, "occupancy_id": occupancy_id, "inspect_mode": mode,
                 "delivery": "failed", "error": str(exc),
             })
             result["delivery"] = {"provider": "twilio", "status": "failed", "error": str(exc)}
     return result
+
+
+_bulk_lock = threading.Lock()
+_SKIP_REASONS = {
+    "not_current": "This resident's occupancy has ended",
+    "already_recorded": "This walkthrough is already recorded",
+    "recently_sent": "A link was already texted in the last 30 minutes",
+}
+
+
+@bp.post("/api/estates/walkthrough-links/bulk")
+@api
+def bulk_walkthrough_links():
+    """Text private walkthrough links to many residents at once (reminders until done).
+
+    Skips residents whose walkthrough is already recorded or in progress, and anyone
+    texted a link for the same walkthrough within the link's lifetime, so a double
+    click or a second staff member never texts a resident twice. ``force`` sends anyway.
+    """
+    from mechus.estates import walkthrough_invites
+
+    d = _body()
+    ids = d.get("occupancy_ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(x, str) for x in ids):
+        raise ValueError("occupancy_ids must be a list of 1-500 occupancy ids")
+    mode = str(d.get("inspect_mode") or "move_in").strip().lower().replace("-", "_")
+    if mode not in ("move_in", "move_out"):
+        raise ValueError("inspect_mode must be move_in or move_out")
+    send_sms = bool(d.get("send_sms", True))
+    force = bool(d.get("force"))
+    if send_sms and not sms.configured():
+        raise RuntimeError("Text delivery is not configured: set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, "
+                           "and TWILIO_FROM_NUMBER or TWILIO_MESSAGING_SERVICE_SID")
+    window = walkthrough_invites.DEFAULT_TTL_S
+    per_unit: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] = {}
+    results: list[dict[str, Any]] = []
+
+    def skip(base: dict[str, Any], reason: str) -> None:
+        results.append({**base, "status": "skipped", "code": reason, "reason": _SKIP_REASONS[reason]})
+
+    with _bulk_lock:
+        for oid in dict.fromkeys(ids):
+            occupancy = store.get_occupancy(oid)
+            if occupancy is None:
+                results.append({"occupancy_id": oid, "status": "failed", "error": "Resident not found"})
+                continue
+            pid = str(occupancy.get("property_id") or "")
+            resident = store.get_resident(str(occupancy.get("resident_id") or "")) or {}
+            base = {"occupancy_id": oid, "property_id": pid, "resident_name": resident.get("name") or ""}
+            if occupancy.get("status") not in ("active", "notice"):
+                skip(base, "not_current")
+                continue
+            if pid not in per_unit:
+                events = store.list_events(pid, limit=500)
+                per_unit[pid] = (events, _walkthrough_checks(pid, events), store.list_inspections(pid))
+            events, checks, inspections = per_unit[pid]
+            if not force:
+                check = next((c for c in checks if c["mode"] == mode and c.get("occupancy_id") in ("", oid)), None)
+                mine = [i for i in inspections if str(i.get("occupancy_id") or "") in ("", oid)]
+                if _walk_state(mode, check, mine) in ("done", "needs_review", "in_progress"):
+                    skip(base, "already_recorded")
+                    continue
+                cutoff = time.time() - window
+                if send_sms and any(
+                    e.get("kind") == "walkthrough_invite_sms" and e.get("occupancy_id") == oid and e.get("delivery") != "failed"
+                    and e.get("inspect_mode", mode) == mode and (e.get("ts") or 0) >= cutoff for e in events
+                ):
+                    skip(base, "recently_sent")
+                    continue
+            try:
+                made = _issue_walkthrough_link(pid, {"inspect_mode": mode, "occupancy_id": oid, "send_sms": send_sms})
+            except (KeyError, ValueError, RuntimeError) as exc:
+                results.append({**base, "status": "failed", "error": str(exc) or "Could not create the link"})
+                continue
+            delivery = made.get("delivery") or {}
+            if send_sms and delivery.get("status") == "failed":
+                results.append({**base, "status": "failed", "error": delivery.get("error") or "The text could not be sent"})
+            else:
+                results.append({**base, "status": "sent" if send_sms else "created", "url": made["walkthrough"]["url"]})
+            # Later ids in this unit should see the text we just sent.
+            per_unit.pop(pid, None)
+
+    count = lambda status: sum(1 for r in results if r["status"] == status)  # noqa: E731
+    return {"results": results, "sent": count("sent") + count("created"), "skipped": count("skipped"), "failed": count("failed")}
+
+
+_roster_lock = threading.Lock()
+
+
+@bp.post("/api/estates/roster/import")
+@api
+def roster_import():
+    """Import residents from a roster CSV. ``?dry_run=1`` previews without writing."""
+    from mechus.estates import roster
+
+    csv_text = _body().get("csv")
+    dry_run = request.args.get("dry_run") in ("1", "true", "yes")
+    with _roster_lock:
+        result = roster.plan(csv_text, _snapshot())
+        if not dry_run:
+            if not result["summary"]["ok"]:
+                raise ValueError("No rows to import: fix the errors shown in the preview")
+            roster.apply(result)
+    return {**result, "dry_run": dry_run}
 
 
 @bp.post("/api/estates/walkthrough/<token>/join")
