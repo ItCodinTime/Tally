@@ -108,6 +108,61 @@ def _read_json(path: Path) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Bulk reads for list views
+# ---------------------------------------------------------------------------
+
+_SCAN_PREFIX = {"properties": "p_", "residents": "n_", "occupancies": "o_", "inspections": "i_"}
+_scan_cache: dict[str, tuple[tuple[int, int, int], Any]] = {}
+_scan_lock = threading.Lock()
+
+
+def scan(kind: str) -> list[dict[str, Any]]:
+    """Every record of one kind, read in one directory pass.
+
+    List endpoints use this instead of ``list_*(pid)`` per property, which re-globs
+    the whole folder for each property. Parsed files are reused until the file's
+    mtime, size or inode changes, so writes from worker processes show up on the
+    next call. The returned dicts are shared: treat them as read-only and go through
+    ``get_*``/``update_*`` to change a record.
+    """
+    prefix = _SCAN_PREFIX[kind]
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    root = base_dir() / kind
+    for path in root.glob(f"{prefix}*.json"):
+        key = str(path)
+        seen.add(key)
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+        with _scan_lock:
+            hit = _scan_cache.get(key)
+        if hit is not None and hit[0] == sig:
+            value = hit[1]
+        else:
+            value = _read_json(path)
+            with _scan_lock:
+                _scan_cache[key] = (sig, value)
+        if isinstance(value, dict):
+            out.append(value)
+    # Forget deleted records under this folder so the cache cannot grow without bound.
+    root_key = str(root) + os.sep
+    with _scan_lock:
+        for key in [k for k in _scan_cache if k.startswith(root_key) and k not in seen]:
+            del _scan_cache[key]
+    return out
+
+
+def group_by_property(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        out.setdefault(str(record.get("property_id") or ""), []).append(record)
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Properties
 # ---------------------------------------------------------------------------
 

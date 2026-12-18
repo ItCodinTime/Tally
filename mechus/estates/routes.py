@@ -126,7 +126,7 @@ def page_walkthrough(token: str):
     return resp
 
 
-def _walkthrough_checks(pid: str) -> list[dict[str, Any]]:
+def _walkthrough_checks(pid: str, events: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Live walkthrough calls for a property, newest first, with what Mechus found.
 
     Each call is a ``facetime`` timeline event carrying the call's ``meeting_id``; the
@@ -137,7 +137,7 @@ def _walkthrough_checks(pid: str) -> list[dict[str, Any]]:
 
     notes = Path(resolve_notes_dir())
     checks: list[dict[str, Any]] = []
-    for ev in store.list_events(pid, limit=500):
+    for ev in store.list_events(pid, limit=500) if events is None else events:
         mode = str(ev.get("inspect_mode") or "")
         mid = str(ev.get("meeting_id") or "")
         if ev.get("kind") not in ("facetime", "livekit_walkthrough") or mode not in ("move_in", "move_out") or not re.fullmatch(r"[\w.-]{1,80}", mid):
@@ -272,45 +272,156 @@ def property_checks(pid: str):
     return {"checks": _walkthrough_checks(pid)}
 
 
-def _resident_rows() -> list[dict[str, Any]]:
+# ---------------------------------------------------------------------------
+# List snapshots: one directory pass per record kind, grouped by property
+# ---------------------------------------------------------------------------
+
+WALK_STATES = ("not_started", "in_progress", "needs_review", "incomplete", "no_answer", "done")
+_CHECK_STATE = {"passed": "done", "needs_review": "needs_review", "in_progress": "in_progress",
+                "incomplete": "incomplete", "no_answer": "no_answer"}
+_OPEN_WALK = ("not_started", "no_answer", "incomplete")
+
+
+def _newest(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(rows, key=lambda r: r.get("created_at", 0), reverse=True)
+
+
+def _legacy_tenant(p: dict[str, Any]) -> bool:
+    tenant = p.get("tenant") if isinstance(p.get("tenant"), dict) else {}
+    return bool(tenant.get("name") or tenant.get("phone"))
+
+
+def _snapshot(*, events: bool = False) -> dict[str, Any]:
+    """Every property with its residents, occupancies and inspections (and optionally timeline)."""
+    props = store.scan("properties")
+    residents = store.group_by_property(store.scan("residents"))
+    stale = [p["id"] for p in props if p.get("schema_version") != store.SCHEMA_VERSION
+             or not isinstance(p.get("occupancy_ids"), list)
+             or (_legacy_tenant(p) and not residents.get(p["id"]))]
+    for pid in stale:  # rare: backfill a legacy embedded tenant into resident records
+        try:
+            store.ensure_property_domain(pid)
+        except KeyError:
+            pass
+    if stale:
+        props = store.scan("properties")
+        residents = store.group_by_property(store.scan("residents"))
+    occupancies = store.group_by_property(store.scan("occupancies"))
+    inspections = store.group_by_property(store.scan("inspections"))
+    snap: dict[str, Any] = {
+        "props": _newest(props),
+        "residents": {k: _newest(v) for k, v in residents.items()},
+        "occupancies": {k: sorted(v, key=lambda o: (o.get("start_date") or "", o.get("created_at", 0)), reverse=True)
+                        for k, v in occupancies.items()},
+        "inspections": {k: _newest(v) for k, v in inspections.items()},
+    }
+    if events:
+        snap["events"] = {p["id"]: store.list_events(p["id"], limit=500) for p in props}
+    return snap
+
+
+def _walk_state(mode: str, check: dict[str, Any] | None, inspections: list[dict[str, Any]]) -> str:
+    """Where one resident's move-in or move-out record stands: a live call or uploaded footage, newest wins."""
+    upload = next((i for i in inspections if i.get("kind") == mode and i.get("status") in ("ready", "processing")), None)
+    if upload is not None and (check is None or (upload.get("created_at") or 0) >= (check.get("at") or 0)):
+        if upload["status"] == "processing":
+            return "in_progress"
+        return "needs_review" if (upload.get("totals") or {}).get("pending_review") else "done"
+    if check is not None:
+        return _CHECK_STATE.get(str(check.get("result") or ""), "incomplete")
+    return "not_started"
+
+
+def _resident_rows(snap: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    snap = snap if snap is not None and "events" in snap else _snapshot(events=True)
     rows = []
-    for p in store.list_properties():
+    for p in snap["props"]:
         if p.get("sample"):
             continue
-        p = store.ensure_property_domain(p["id"])
-        checks = _walkthrough_checks(p["id"])
-        occupancies = store.list_occupancies(p["id"], active_only=True)
-        if not occupancies:
-            occupancies = [None]
-        for occupancy in occupancies:
-            resident = store.get_resident(occupancy["resident_id"]) if occupancy else None
+        pid = p["id"]
+        events = snap["events"].get(pid) or []
+        checks = _walkthrough_checks(pid, events)
+        reminders: dict[str, dict[str, Any]] = {}
+        for ev in events:
+            if ev.get("kind") == "walkthrough_invite_sms" and ev.get("delivery") != "failed":
+                r = reminders.setdefault(str(ev.get("occupancy_id") or ""), {"count": 0, "last_at": 0})
+                r["count"] += 1
+                r["last_at"] = max(r["last_at"], ev.get("ts") or 0)
+        residents = {r["id"]: r for r in snap["residents"].get(pid, [])}
+        occupancies = [o for o in snap["occupancies"].get(pid, []) if o.get("status") in ("active", "notice")]
+        inspections = snap["inspections"].get(pid, [])
+        for occupancy in occupancies or [None]:
+            oid = occupancy["id"] if occupancy else ""
+            resident = None
+            if occupancy:
+                resident = residents.get(occupancy["resident_id"]) or store.get_resident(occupancy["resident_id"])
             contact = resident or p.get("tenant") or {}
-            occupancy_checks = [c for c in checks if not occupancy or c.get("occupancy_id") in ("", occupancy["id"])]
+            occupancy_checks = [c for c in checks if not occupancy or c.get("occupancy_id") in ("", oid)]
+            occupancy_insps = [i for i in inspections if not occupancy or str(i.get("occupancy_id") or "") in ("", oid)]
+            move_in = next((c for c in occupancy_checks if c["mode"] == "move_in"), None)
+            move_out = next((c for c in occupancy_checks if c["mode"] == "move_out"), None)
             rows.append({
-                "id": p["id"], "unit": p.get("name") or "", "address": p.get("address") or "",
+                "id": pid, "unit": p.get("name") or "", "address": p.get("address") or "",
                 "community": p.get("community") or "", "building": p.get("building") or "",
-                "tenant": resident or p.get("tenant") or {}, "resident": resident or p.get("tenant") or {},
+                "tenant": contact, "resident": contact,
                 "mobile_delivery": store.mobile_delivery(contact),
                 "occupancy": occupancy,
-                "move_in": next((c for c in occupancy_checks if c["mode"] == "move_in"), None),
-                "move_out": next((c for c in occupancy_checks if c["mode"] == "move_out"), None),
+                "move_in": move_in, "move_out": move_out,
+                "move_in_state": _walk_state("move_in", move_in, occupancy_insps),
+                "move_out_state": _walk_state("move_out", move_out, occupancy_insps),
+                "reminders": reminders.get(oid) or {"count": 0, "last_at": 0},
                 "history": len(occupancy_checks),
             })
     return rows
+
+
+def _distinct(values: Any) -> list[str]:
+    return sorted({str(v) for v in values if v})
+
+
+def _filter_residents(rows: list[dict[str, Any]], args: Any) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    for key in ("move_in", "move_out"):
+        if args.get(key) and args[key] not in WALK_STATES:
+            raise ValueError(f"{key} must be one of {', '.join(WALK_STATES)}")
+    community = args.get("community") or ""
+    facets = {
+        "communities": _distinct(r["community"] for r in rows),
+        "buildings": _distinct(r["building"] for r in rows if not community or r["community"] == community),
+        "terms": _distinct((r["occupancy"] or {}).get("academic_term") for r in rows),
+    }
+    out = rows
+    for key in ("community", "building"):
+        if args.get(key):
+            out = [r for r in out if r[key] == args[key]]
+    if args.get("term"):
+        out = [r for r in out if (r["occupancy"] or {}).get("academic_term") == args["term"]]
+    for key in ("move_in", "move_out"):
+        if args.get(key):
+            out = [r for r in out if r[f"{key}_state"] == args[key]]
+    q = str(args.get("q") or "").strip().lower()
+    if q:
+        def text(r: dict[str, Any]) -> str:
+            person, occ = r["resident"] or {}, r["occupancy"] or {}
+            return " ".join(str(x or "") for x in (person.get("name"), person.get("phone"), person.get("email"), r["unit"],
+                                                   r["community"], r["building"], occ.get("bed_label"), occ.get("space_label"))).lower()
+        out = [r for r in out if q in text(r)]
+    return out, facets
 
 
 @bp.get("/api/estates/tenants")
 @api
 def list_tenants():
     """One row per current occupancy, with a legacy tenant projection for the UI."""
-    return {"tenants": _resident_rows()}
+    rows, facets = _filter_residents(_resident_rows(), request.args)
+    return {"tenants": rows, "total": len(rows), "facets": facets}
 
 
 @bp.get("/api/estates/residents")
 @api
 def list_residents():
-    """Student-housing name for the legacy tenants endpoint."""
-    return {"residents": _resident_rows()}
+    """Residents by bed, filterable by community, building, term and walkthrough state."""
+    rows, facets = _filter_residents(_resident_rows(), request.args)
+    return {"residents": rows, "total": len(rows), "facets": facets}
 
 
 @bp.get("/r/<token>")
@@ -360,65 +471,127 @@ def _inspection_card(i: dict[str, Any]) -> dict[str, Any]:
     return card
 
 
+def _open_disputes(insp: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """(finding, response) pairs a resident disputed that staff have not reviewed since."""
+    findings = {f.get("id"): f for f in insp.get("findings") or [] if isinstance(f, dict)}
+    out = []
+    for fid, response in (insp.get("responses") or {}).items():
+        if not isinstance(response, dict) or response.get("response") != "dispute":
+            continue
+        finding = findings.get(fid)
+        if finding is not None and (finding.get("reviewed_at") or 0) < (response.get("at") or 0):
+            out.append((finding, response))
+    return out
+
+
+def _move_out_due(occupancy: dict[str, Any] | None, horizon_days: int = 21) -> bool:
+    """A move-out walkthrough is worth chasing once the resident gave notice or the lease ends soon."""
+    if not occupancy:
+        return False
+    if occupancy.get("status") == "notice":
+        return True
+    end = str(occupancy.get("end_date") or "")
+    return bool(end) and end <= time.strftime("%Y-%m-%d", time.localtime(time.time() + horizon_days * 86400))
+
+
 @bp.get("/api/estates/overview")
 @api
 def overview():
-    props = store.list_properties()
-    week = time.time() - 7 * 86400
+    snap = _snapshot(events=True)
+    props = snap["props"]
+    names = {p["id"]: p.get("name") or "" for p in props}
+    now = time.time()
+    week, month, prev = now - 7 * 86400, now - 30 * 86400, now - 60 * 86400
+    day0 = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))  # local midnight today
     recent, attention = [], []
-    open_issues = pending = 0
+    queue: dict[str, list[dict[str, Any]]] = {"review": [], "disputes": [], "walkthroughs": [], "failed": []}
+    open_issues = pending = reminders_sent = 0
     chargeable = [0, 0]
+    charge_cur = charge_prev = 0
+    activity = {i: {"events": 0, "findings": 0} for i in range(30)}
+
     for p in props:
-        for ev in store.list_events(p["id"], limit=300):
-            ev = {**ev, "property_id": p["id"], "property": p["name"]}
+        pid, pname = p["id"], names[p["id"]]
+        for ev in reversed(snap["events"].get(pid) or []):
+            ev = {**ev, "property_id": pid, "property": pname}
             recent.append(ev)
             cls = ev.get("classification") or {}
             if cls.get("kind") == "maintenance_request" and not ev.get("resolved"):
                 open_issues += 1
             if cls.get("urgent") and not ev.get("resolved") and ev.get("ts", 0) > week:
-                attention.append({"type": "urgent", "property_id": p["id"], "property": p["name"], "text": cls.get("summary") or ev.get("text"), "ts": ev["ts"], "event_id": ev["id"]})
-        for i in store.list_inspections(p["id"]):
-            t = i.get("totals") or {}
+                attention.append({"type": "urgent", "property_id": pid, "property": pname, "text": cls.get("summary") or ev.get("text"), "ts": ev["ts"], "event_id": ev["id"]})
+            if ev.get("kind") == "walkthrough_invite_sms" and ev.get("delivery") != "failed" and ev.get("ts", 0) >= month:
+                reminders_sent += 1
+        for i in snap["inspections"].get(pid, []):
+            t, at = i.get("totals") or {}, i.get("processed_at") or 0
             if i["status"] == "ready" and t.get("pending_review"):
                 pending += 1
-                attention.append({"type": "review", "property_id": p["id"], "property": p["name"], "inspection_id": i["id"],
-                                  "text": f"{t['pending_review']} finding{'' if t['pending_review'] == 1 else 's'} to review in the {i['kind'].replace('_', '-')} report", "ts": i.get("processed_at") or 0})
+                text = f"{t['pending_review']} finding{'' if t['pending_review'] == 1 else 's'} to review in the {i['kind'].replace('_', '-')} report"
+                attention.append({"type": "review", "property_id": pid, "property": pname, "inspection_id": i["id"], "text": text, "ts": at})
+                queue["review"].append({"property_id": pid, "property": pname, "inspection_id": i["id"], "kind": i["kind"],
+                                        "pending": int(t["pending_review"]), "ts": at})
             if i["status"] == "failed":
-                attention.append({"type": "failed", "property_id": p["id"], "property": p["name"], "inspection_id": i["id"], "text": i.get("error") or "Processing failed", "ts": i.get("created_at", 0)})
+                item = {"type": "failed", "property_id": pid, "property": pname, "inspection_id": i["id"],
+                        "text": i.get("error") or "Processing failed", "ts": i.get("created_at", 0)}
+                attention.append(item)
+                queue["failed"].append(item)
+            for finding, response in _open_disputes(i):
+                queue["disputes"].append({
+                    "property_id": pid, "property": pname, "inspection_id": i["id"], "finding_id": finding.get("id"),
+                    "description": finding.get("description") or finding.get("item") or "", "note": response.get("note") or "",
+                    "respondent_name": response.get("respondent_name") or "", "identity_status": response.get("identity_status") or "",
+                    "ts": response.get("at") or 0,
+                })
             if i["status"] == "ready" and i["kind"] == "move_out":
                 chargeable[0] += int(t.get("chargeable_low", 0))
                 chargeable[1] += int(t.get("chargeable_high", 0))
-    names = {p["id"]: p["name"] for p in props}
+                if at >= month:
+                    charge_cur += int(t.get("chargeable_high", 0))
+                elif at >= prev:
+                    charge_prev += int(t.get("chargeable_high", 0))
+            if i["status"] == "ready" and at >= day0 - 29 * 86400:
+                activity[max(0, min(29, int((day0 + 86400 - at) // 86400)))]["findings"] += int(t.get("findings", 0))
+
     for e in outbox.list_entries(statuses=("failed",)):
         if e.get("pid") in names:
-            attention.append({"type": "send_failed", "property_id": e["pid"], "property": names[e["pid"]], "outbox_id": e["id"],
-                              "text": f"Message not delivered: {e.get('error') or 'unknown error'}", "ts": e.get("updated_at", 0)})
+            item = {"type": "send_failed", "property_id": e["pid"], "property": names[e["pid"]], "outbox_id": e["id"],
+                    "text": f"Message not delivered: {e.get('error') or 'unknown error'}", "ts": e.get("updated_at", 0)}
+            attention.append(item)
+            queue["failed"].append(item)
+
+    # Beds and walkthroughs: one row per current occupancy.
+    rows = _resident_rows(snap)
+    beds = [r for r in rows if r["occupancy"]]
+    for r in beds:
+        occ, person = r["occupancy"], r["resident"] or {}
+        base = {"property_id": r["id"], "unit": r["unit"], "property": r["unit"], "occupancy_id": occ["id"],
+                "resident_id": person.get("id") or "", "resident_name": person.get("name") or person.get("phone") or "Resident",
+                "last_reminder_at": r["reminders"]["last_at"], "reminders": r["reminders"]["count"]}
+        if r["move_in_state"] in _OPEN_WALK:
+            queue["walkthroughs"].append({**base, "mode": "move_in", "state": r["move_in_state"], "due": occ.get("start_date") or "",
+                                          "ts": (r["move_in"] or {}).get("at") or 0})
+        if r["move_out_state"] in _OPEN_WALK and _move_out_due(occ):
+            queue["walkthroughs"].append({**base, "mode": "move_out", "state": r["move_out_state"], "due": occ.get("end_date") or "",
+                                          "ts": (r["move_out"] or {}).get("at") or 0})
+        for mode in ("move_in", "move_out"):
+            check = r[mode]
+            if r[f"{mode}_state"] == "needs_review" and check and (check.get("at") or 0) >= month:
+                queue["review"].append({"property_id": r["id"], "property": r["unit"], "check": True, "meeting_id": check["meeting_id"],
+                                        "report_url": check.get("report_url") or "", "resident_name": base["resident_name"],
+                                        "kind": mode, "pending": len(check.get("findings") or []), "ts": check.get("at") or 0})
+
     recent.sort(key=lambda e: e.get("ts", 0), reverse=True)
     attention.sort(key=lambda a: a.get("ts", 0), reverse=True)
-
-    # Dashboard extras: month-over-month trends, daily activity, people, latest messages.
-    now = time.time()
-    day0 = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))  # local midnight today
-    month, prev = now - 30 * 86400, now - 60 * 86400
+    for key in ("review", "disputes", "failed"):
+        queue[key].sort(key=lambda a: a.get("ts", 0), reverse=True)
+    # Soonest deadline first; rows without a date go last.
+    queue["walkthroughs"].sort(key=lambda w: (not w["due"], w["due"], w["resident_name"]))
 
     def pct(cur: float, before: float) -> float | None:
         return None if before <= 0 else round((cur - before) / before * 100, 1)
 
     prop_new = sum(1 for p in props if p.get("created_at", 0) >= month)
     prop_prev_total = sum(1 for p in props if p.get("created_at", 0) < month)
-    charge_cur = charge_prev = 0
-    activity = {i: {"events": 0, "findings": 0} for i in range(30)}
-    for p in props:
-        for i in store.list_inspections(p["id"]):
-            t, at = i.get("totals") or {}, i.get("processed_at") or 0
-            if i["status"] == "ready" and i["kind"] == "move_out":
-                if at >= month:
-                    charge_cur += int(t.get("chargeable_high", 0))
-                elif at >= prev:
-                    charge_prev += int(t.get("chargeable_high", 0))
-            if i["status"] == "ready" and at >= day0 - 29 * 86400:
-                idx = max(0, min(29, int((day0 + 86400 - at) // 86400)))
-                activity[idx]["findings"] += int(t.get("findings", 0))
     messages, people, seen = [], [], set()
     for ev in recent:
         if ev.get("ts", 0) >= day0 - 29 * 86400:
@@ -426,26 +599,93 @@ def overview():
         if ev.get("kind") in ("message", "direct") and ev.get("direction") == "in":
             messages.append(ev)
     for p in props:
-        roster = [("resident", r) for r in store.list_residents(p["id"])]
+        roster = [("resident", r) for r in snap["residents"].get(p["id"], [])]
         roster.append(("property manager", p.get("landlord") or {}))
+        for c in p.get("contractors") or []:
+            roster.append(("contractor", c))
         for role, person in roster:
             key = (person.get("name") or person.get("phone") or "").strip()
             if key and (key, role) not in seen:
                 seen.add((key, role))
                 people.append({"name": person.get("name") or person.get("phone"), "role": role, "property_id": p["id"], "property": p["name"]})
-        for c in p.get("contractors") or []:
-            key = (c.get("name") or c.get("phone") or "").strip()
-            if key and (key, "contractor") not in seen:
-                seen.add((key, "contractor"))
-                people.append({"name": c.get("name") or c.get("phone"), "role": "contractor", "property_id": p["id"], "property": p["name"]})
     today_msgs = sum(1 for m in messages if m.get("ts", 0) >= day0)
+    pending_items = sum(int((i.get("totals") or {}).get("pending_review") or 0)
+                        for insps in snap["inspections"].values() for i in insps if i.get("status") == "ready")
     return {"kpis": {"properties": len(props), "open_issues": open_issues, "pending_review": pending,
                      "chargeable_low": chargeable[0], "chargeable_high": chargeable[1],
                      "properties_trend": pct(len(props), prop_prev_total) if prop_new else (0.0 if prop_prev_total else None),
-                     "chargeable_month": charge_cur, "chargeable_trend": pct(charge_cur, charge_prev)},
+                     "chargeable_month": charge_cur, "chargeable_trend": pct(charge_cur, charge_prev),
+                     "beds_total": len(beds),
+                     "beds_recorded": sum(1 for r in beds if r["move_in_state"] in ("done", "needs_review")),
+                     "items_to_review": pending_items + len(queue["disputes"]) + sum(1 for q in queue["review"] if q.get("check")),
+                     "reminders_sent": reminders_sent},
+            "queue": queue,
             "activity": [{"day_offset": k, **v} for k, v in sorted(activity.items())],
             "people": people[:24], "messages": messages[:12], "today_messages": today_msgs,
             "recent": recent[:20], "attention": attention[:12]}
+
+
+_LIST_LIMIT_MAX = 200
+
+
+@bp.get("/api/estates/inspections")
+@api
+def list_all_inspections():
+    """Inspections across every unit, newest first: one call instead of one per property."""
+    args = request.args
+    status, kind = args.get("status") or "", args.get("kind") or ""
+    if status and status not in ("draft", "processing", "ready", "failed"):
+        raise ValueError("status must be draft, processing, ready or failed")
+    if kind and kind not in store.INSPECTION_KINDS:
+        raise ValueError(f"kind must be one of {', '.join(store.INSPECTION_KINDS)}")
+    try:
+        limit = max(1, min(_LIST_LIMIT_MAX, int(args.get("limit") or 50)))
+        offset = max(0, int(args.get("cursor") or 0))
+    except ValueError:
+        raise ValueError("limit and cursor must be whole numbers") from None
+    snap = _snapshot()
+    props = {p["id"]: p for p in snap["props"]}
+    residents = {r["id"]: r for rows in snap["residents"].values() for r in rows}
+    occupancies = {o["id"]: o for rows in snap["occupancies"].values() for o in rows}
+    community = args.get("community") or ""
+
+    def resident_name(i: dict[str, Any]) -> str:
+        occ = occupancies.get(str(i.get("occupancy_id") or "")) or {}
+        return str((residents.get(str(occ.get("resident_id") or "")) or {}).get("name") or "")
+
+    everything = [i for pid, rows in snap["inspections"].items() if pid in props for i in rows]
+    facets = {
+        "communities": _distinct(props[i["property_id"]].get("community") for i in everything),
+        "buildings": _distinct(props[i["property_id"]].get("building") for i in everything
+                               if not community or props[i["property_id"]].get("community") == community),
+    }
+    rows = everything
+    if args.get("property_id"):
+        rows = [i for i in rows if i["property_id"] == args["property_id"]]
+    if status:
+        rows = [i for i in rows if i.get("status") == status]
+    if kind:
+        rows = [i for i in rows if i.get("kind") == kind]
+    for key in ("community", "building"):
+        if args.get(key):
+            rows = [i for i in rows if props[i["property_id"]].get(key) == args[key]]
+    if args.get("review") == "pending":
+        rows = [i for i in rows if i.get("status") == "ready" and (i.get("totals") or {}).get("pending_review")]
+    elif args.get("review") == "disputed":
+        rows = [i for i in rows if _open_disputes(i)]
+    q = str(args.get("q") or "").strip().lower()
+    if q:
+        rows = [i for i in rows if q in " ".join((str(i.get("label") or ""), str(props[i["property_id"]].get("name") or ""),
+                                                  resident_name(i))).lower()]
+    rows.sort(key=lambda i: (i.get("created_at") or 0, i.get("id") or ""), reverse=True)
+    page = rows[offset:offset + limit]
+    cards = []
+    for i in page:
+        p = props[i["property_id"]]
+        cards.append({**_inspection_card(i), "resident_name": resident_name(i), "open_disputes": len(_open_disputes(i)),
+                      "property": {k: p.get(k) or "" for k in ("id", "name", "community", "building", "unit")}})
+    more = offset + limit < len(rows)
+    return {"inspections": cards, "total": len(rows), "next_cursor": str(offset + limit) if more else None, "facets": facets}
 
 
 # ---------------------------------------------------------------------------
@@ -462,13 +702,25 @@ def _validate_contacts(data: dict[str, Any]) -> None:
 @bp.get("/api/estates/properties")
 @api
 def list_properties():
+    """Units with residents, occupancies and their latest inspection; filterable by community/building/q."""
+    args = request.args
+    snap = _snapshot()
+    community = args.get("community") or ""
+    facets = {"communities": _distinct(p.get("community") for p in snap["props"]),
+              "buildings": _distinct(p.get("building") for p in snap["props"] if not community or p.get("community") == community)}
+    q = str(args.get("q") or "").strip().lower()
     out = []
-    for p in store.list_properties():
-        p = store.ensure_property_domain(p["id"])
-        insps = store.list_inspections(p["id"])
-        out.append({**p, "residents": store.list_residents(p["id"]), "occupancies": store.list_occupancies(p["id"]),
+    for p in snap["props"]:
+        if any(args.get(k) and p.get(k) != args[k] for k in ("community", "building")):
+            continue
+        residents = snap["residents"].get(p["id"], [])
+        if q and q not in " ".join([str(p.get(k) or "") for k in ("name", "address", "community", "building", "unit")]
+                                   + [str(r.get("name") or "") for r in residents]).lower():
+            continue
+        insps = snap["inspections"].get(p["id"], [])
+        out.append({**p, "residents": residents, "occupancies": snap["occupancies"].get(p["id"], []),
                     "inspections": len(insps), "latest": _inspection_card(insps[0]) if insps else None})
-    return {"properties": out}
+    return {"properties": out, "total": len(out), "facets": facets}
 
 
 @bp.post("/api/estates/properties")
@@ -706,6 +958,9 @@ def review_finding(iid: str, fid: str):
             f["cost"] = {**f["cost"], "low": low, "high": high, "basis": "Edited by landlord", "chargeable": low > 0 or high > 0}
         if "note" in data:
             f["note"] = str(data["note"] or "")[:400]
+        if data.keys() & {"review", "category", "cost_low", "cost_high"}:
+            # A resident dispute counts as answered once staff review the finding after it.
+            f["reviewed_at"] = store.now()
         if "responsibility" in data:
             value = data["responsibility"] if isinstance(data["responsibility"], dict) else {}
             scope = str(value.get("scope") or "undetermined")
