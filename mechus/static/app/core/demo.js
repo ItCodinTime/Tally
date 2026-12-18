@@ -186,7 +186,16 @@ export async function demoApi(path, opts = {}) {
     const i = D.insps[x[1]], ids = x[2] ? [x[2]] : body.finding_ids || [];
     for (const f of i.findings.filter((f) => ids.includes(f.id))) {
       if (body.review) f.review = body.review;
+      if (body.category) {
+        f.category = body.category;
+        f.cost = CHARGEABLE.includes(body.category)
+          ? { low: f.cost.low || 50, high: f.cost.high || 150, chargeable: true, basis: "Default price table (" + f.severity + ")" }
+          : { low: 0, high: 0, chargeable: false, basis: "Not chargeable (" + body.category.replace(/_/g, " ") + ")" };
+      }
       if (body.cost_low != null) f.cost = { ...f.cost, low: body.cost_low, high: body.cost_high, chargeable: body.cost_low > 0 || body.cost_high > 0, basis: "Edited by staff" };
+      if (body.note != null) f.note = String(body.note).slice(0, 400);
+      if (body.responsibility) f.responsibility = body.responsibility;
+      if (body.review || body.category || body.cost_low != null) { f.reviewed_at = now(); f.reviewed_by = "Dana Ortiz"; }
     }
     retotal(i); return { inspection: i, updated: ids.length };
   }

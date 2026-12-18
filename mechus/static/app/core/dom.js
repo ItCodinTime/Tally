@@ -42,7 +42,7 @@ const I = {
   phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1z"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7L20 8"/><path d="M20 3v5h-5"/>', ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 4.5a3 3 0 0 1 0 6M18 20a6 6 0 0 0-3-5.2"/>',
-  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>', chev: '<path d="m7 10 5 5 5-5"/>', user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>', chev: '<path d="m7 10 5 5 5-5"/>', expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   wallet: '<rect x="3" y="7" width="18" height="13" rx="3"/><path d="M16 13.5h2M3 10l13-5 2 2"/>', arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>', house: '<path d="M3 11 12 3l9 8"/><path d="M5 10v10h14V10"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>', dollar: '<path d="M12 3v18M16.5 7.5c-.8-1.3-2.4-2-4.3-2-2.5 0-4.2 1.3-4.2 3.1 0 4.3 9 2.4 9 6.6 0 1.9-1.9 3.3-4.6 3.3-2.1 0-3.8-.8-4.7-2.2"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',

@@ -141,3 +141,22 @@ def test_bulk_review_is_all_or_nothing_and_review_only(client):
                      json={"finding_ids": ["f0"], "review": "confirmed", "responsibility": {"scope": "property"}})
     assert sneaky.status_code == 400
     assert c.patch("/api/estates/inspections/i_missing1234/findings", json={"finding_ids": ["f0"], "review": "confirmed"}).status_code == 404
+
+
+def test_public_report_hides_staff_notes_and_roommate_ids(client):
+    c, _ = client
+    pid, (ana, ben) = _unit_with([("Ana", "+15551230001"), ("Ben", "+15551230002")])
+    residents = [store.get_occupancy(o)["resident_id"] for o in (ana, ben)]
+    findings = [{"id": "f0", "category": "new_damage", "description": "hole", "severity": "moderate", "review": "pending"}]
+    findings[0]["cost"] = costs.estimate(findings[0])
+    iid = store.create_inspection(pid, {"kind": "move_out", "occupancy_id": ana})["id"]
+    store.update_inspection(iid, lambda i: i.update(status="ready", findings=findings, totals=costs.totals(findings)))
+    r = c.patch(f"/api/estates/inspections/{iid}/findings/f0", json={
+        "review": "confirmed", "note": "Spoke to maintenance", "responsibility": {"scope": "shared", "resident_ids": residents}})
+    assert r.status_code == 200
+    staff = c.get(f"/api/estates/inspections/{iid}").get_json()["inspection"]["findings"][0]
+    assert staff["note"] == "Spoke to maintenance" and staff["responsibility"]["resident_ids"] == residents
+    token = store.get_inspection(iid)["share_token"]
+    public = c.get(f"/api/estates/public/{token}").get_json()["report"]["findings"][0]
+    assert "note" not in public and "reviewed_by" not in public
+    assert public["responsibility"] == {"scope": "shared", "residents": 2}

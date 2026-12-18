@@ -951,7 +951,7 @@ def _review_one(i: dict[str, Any], fid: str, data: dict[str, Any]) -> None:
     if "cost_low" in data or "cost_high" in data:
         low = max(0, int(data.get("cost_low", f["cost"]["low"])))
         high = max(low, int(data.get("cost_high", f["cost"]["high"])))
-        f["cost"] = {**f["cost"], "low": low, "high": high, "basis": "Edited by landlord", "chargeable": low > 0 or high > 0}
+        f["cost"] = {**f["cost"], "low": low, "high": high, "basis": "Edited by staff", "chargeable": low > 0 or high > 0}
     if "note" in data:
         f["note"] = str(data["note"] or "")[:400]
     if data.keys() & {"review", "category", "cost_low", "cost_high"}:
@@ -1162,6 +1162,19 @@ def manage_report_share(iid: str):
 # Public report (share token)
 # ---------------------------------------------------------------------------
 
+# The resident page leaves out staff notes and reviewer names (they stay in the evidence manifest) and shows
+# only how a charge is split, not which other residents share it.
+_PRIVATE_FINDING_KEYS = ("note", "reviewed_by")
+
+
+def _public_finding(f: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in f.items() if k not in _PRIVATE_FINDING_KEYS}
+    resp = f.get("responsibility")
+    if isinstance(resp, dict):
+        out["responsibility"] = {"scope": resp.get("scope") or "undetermined", "residents": len(resp.get("resident_ids") or [])}
+    return out
+
+
 def _public_report(insp: dict[str, Any]) -> dict[str, Any]:
     prop = store.get_property(insp["property_id"]) or {}
     keep = ("id", "kind", "label", "status", "rooms", "findings", "totals", "summary_text", "audio", "processed_at",
@@ -1172,7 +1185,7 @@ def _public_report(insp: dict[str, Any]) -> dict[str, Any]:
         str(fid): {key: value.get(key) for key in public_response_keys if key in value}
         for fid, value in (insp.get("responses") or {}).items() if isinstance(value, dict)
     }
-    out["findings"] = [f for f in insp.get("findings") or [] if f.get("review") != "dismissed"]
+    out["findings"] = [_public_finding(f) for f in insp.get("findings") or [] if f.get("review") != "dismissed"]
     out["media"] = [{k: m.get(k) for k in ("id", "kind", "filename", "sha256", "captured_at", "uploaded_at", "duration_s", "source")} for m in insp.get("media") or []]
     out["property"] = {"name": prop.get("name"), "address": prop.get("address"), "unit": prop.get("unit"), "kind": prop.get("kind"),
                        "landlord": (prop.get("landlord") or {}).get("name"), "tenant": (prop.get("tenant") or {}).get("name")}

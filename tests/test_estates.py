@@ -102,7 +102,7 @@ def test_full_move_in_move_out_flow(client, walkthrough):
     assert d["totals"]["chargeable_low"] < before
     d = client.patch(f"/api/estates/inspections/{mo['id']}/findings/{f['id']}", json={"review": "confirmed", "cost_low": 50, "cost_high": 90}).get_json()["inspection"]
     g = next(x for x in d["findings"] if x["id"] == f["id"])
-    assert g["cost"]["low"] == 50 and g["cost"]["basis"] == "Edited by landlord"
+    assert g["cost"]["low"] == 50 and g["cost"]["basis"] == "Edited by staff"
 
     # Public report + assets + tenant response; pages served.
     tok = mo["share_token"]
