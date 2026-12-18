@@ -5,7 +5,7 @@
 # If "docker compose" fails with "executable file not found", use ./docker-compose-up.sh instead.
 #   Dashboard: POST http://localhost:5001/api/join-meeting (set MECHUS_API_KEY in .env for auth).
 #   If port 5001 is in use, change "5001:5000" below to e.g. "5002:5000".
-#   Use join_backend=external (default): you join the meeting and route audio. For auto-join without browser see docs/ZOOM_SDK_SETUP.md.
+#   Use join_backend=external (default): you join the meeting and route audio. For auto-join without browser see docs/archive/mechus/ZOOM_SDK_SETUP.md.
 
 services:
   mechus:

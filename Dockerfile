@@ -24,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install deps (Mechus + production server). Zoom SDK omitted: needs Zoom's native Linux SDK (zoom_sdk.h) - see docs/ZOOM_SDK_SETUP.md.
+# Install deps (Mechus + production server). Zoom SDK omitted: needs Zoom's native Linux SDK (zoom_sdk.h) - see docs/archive/mechus/ZOOM_SDK_SETUP.md.
 COPY requirements.txt requirements-prod.txt requirements-chert.txt ./
 RUN pip3 install --no-cache-dir -r requirements.txt -r requirements-prod.txt -r requirements-chert.txt
 

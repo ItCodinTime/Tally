@@ -4,7 +4,7 @@ Mechus joins FaceTime calls through [Chert](https://trychert.com/facetime) inste
 FaceTime-on-the-web in Chromium. This replaces the `facetime_web` worker (Selenium + Xvfb +
 PulseAudio, one Docker container per call) with a plain Python subprocess.
 
-The old `facetime_web` backend is still in the repo as a fallback (see [FACETIME_JOIN.md](FACETIME_JOIN.md)).
+The old `facetime_web` backend is still in the repo as a fallback (see [FACETIME_JOIN.md](archive/mechus/FACETIME_JOIN.md)).
 
 ## How it works
 

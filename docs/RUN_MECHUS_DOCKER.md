@@ -118,7 +118,7 @@ curl -X POST http://localhost:5001/api/join-meeting \
 - **Host:** If Zoom asks to allow recording, allow it so Mechus gets audio.  
 - **Waiting room:** Host must admit “Mechus” if the meeting has a waiting room.
 
-More: [ZOOM_SDK_SETUP.md](ZOOM_SDK_SETUP.md).
+More: [ZOOM_SDK_SETUP.md](archive/mechus/ZOOM_SDK_SETUP.md).
 
 ### Verify Mechus can hear you (Zoom SDK)
 

@@ -113,7 +113,7 @@ Install the base requirements and optional call dependencies as needed:
 ```bash
 python -m pip install -r requirements.txt
 python -m pip install -r requirements-chert.txt
-python -m pytest -q
+python -m pytest -q   # runs tests/ only (see pytest.ini)
 ```
 
 Build the Vercel static bundle with:

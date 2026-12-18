@@ -1,6 +1,6 @@
 # FaceTime Virtual Camera Runbook
 
-Operating guide for the FaceTime bot's generated camera and visual questions. For the API contract, see [FACETIME_JOIN.md](FACETIME_JOIN.md#camera-and-visual-questions-optional). For the design, see [FACETIME_CAMERA_IMPLEMENTATION_PLAN.md](FACETIME_CAMERA_IMPLEMENTATION_PLAN.md).
+Operating guide for the FaceTime bot's generated camera and visual questions. For the API contract, see [FACETIME_JOIN.md](archive/mechus/FACETIME_JOIN.md#camera-and-visual-questions-optional). For the design, see [FACETIME_CAMERA_IMPLEMENTATION_PLAN.md](FACETIME_CAMERA_IMPLEMENTATION_PLAN.md).
 
 **Safety rule:** with `MECHUS_FT_CAMERA_FEATURE=0` (the default) nothing in this document matters, and the bot is audio-only exactly as before. Every camera failure also falls back to audio-only.
 
