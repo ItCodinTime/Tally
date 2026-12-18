@@ -111,13 +111,34 @@ def page_residents():
     return redirect("/dashboard#/residents")
 
 
+def _link_missing(title: str, text: str) -> Response:
+    """A small branded 404 for expired or mistyped resident links (no data, no scripts)."""
+    import html as _html
+    body = (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<title>{_html.escape(title)} · Tally</title><meta name=\"robots\" content=\"noindex\">"
+        '<link rel="icon" href="/static/img/tally-favicon.svg" type="image/svg+xml">'
+        "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f7f7f5;color:#17191c;"
+        "font:15px/1.55 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif}"
+        "main{max-width:420px;padding:32px 24px;text-align:center}img{height:24px;margin-bottom:28px}"
+        "h1{font-size:22px;letter-spacing:-.02em;margin:0 0 8px}p{color:#6b6d72;margin:0}</style></head>"
+        f'<body><main><img src="/static/img/tally-logo.svg" alt="Tally"><h1>{_html.escape(title)}</h1>'
+        f"<p>{_html.escape(text)}</p></main></body></html>"
+    )
+    resp = Response(body, status=404, mimetype="text/html")
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    return resp
+
+
 @bp.get("/walkthrough/<token>")
 def page_walkthrough(token: str):
     """Camera-first resident join page; the bearer token is exchanged only on tap."""
     from mechus.estates import walkthrough_invites
 
     if walkthrough_invites.inspect(token) is None:
-        return Response("Walkthrough link not found", status=404, mimetype="text/plain")
+        return _link_missing("This walkthrough link has expired", "Ask your property team to text you a new link. Links work for a limited time so nobody else can use them.")
     resp = send_from_directory(_STATIC, "walkthrough.html")
     resp.headers["Cache-Control"] = "no-store, private"
     resp.headers["Referrer-Policy"] = "no-referrer"
@@ -427,7 +448,7 @@ def list_residents():
 @bp.get("/r/<token>")
 def page_report(token: str):
     if store.inspection_for_token(token) is None:
-        return Response("Report not found", status=404, mimetype="text/plain")
+        return _link_missing("This report link isn't available", "It may have been replaced with a newer link. Ask your property team to send it again.")
     resp = send_from_directory(_STATIC, "report.html")
     resp.headers["Cache-Control"] = "no-store, private"
     resp.headers["Referrer-Policy"] = "no-referrer"
@@ -1226,7 +1247,7 @@ def public_manifest(token: str):
 def public_report_pdf(token: str):
     insp = store.inspection_for_token(token)
     if insp is None:
-        return Response("Report not found", status=404, mimetype="text/plain")
+        return _link_missing("This report link isn't available", "It may have been replaced with a newer link. Ask your property team to send it again.")
     artifact = evidence.get_artifact(insp["id"])
     addendum: dict[str, Any] = {}
     if artifact:
@@ -1811,13 +1832,16 @@ def join_walkthrough(token: str):
         started = current_app.test_client().post("/api/join-meeting", json=payload, headers=internal_headers)
     except Exception as exc:
         walkthrough_invites.release(token, consumed_at=float(invite["consumed_at"]))
-        raise RuntimeError("Could not start the browser walkthrough") from exc
+        log.exception("walkthrough join crashed for %s", invite.get("property_id"))
+        raise RuntimeError("We couldn't start your walkthrough just now. Please try again in a minute.") from exc
     started_data = started.get_json(silent=True) or {}
     if started.status_code >= 400:
         # Transient worker startup failures are retryable.  Do not burn the
         # one-time invite when no worker was actually created.
         walkthrough_invites.release(token, consumed_at=float(invite["consumed_at"]))
-        raise RuntimeError(str(started_data.get("error") or "Could not start the browser walkthrough"))
+        # Residents see a plain retry message; the operator detail goes to the server log.
+        log.warning("walkthrough join failed for %s (%s): %s", invite.get("property_id"), started.status_code, started_data.get("error"))
+        raise RuntimeError("We couldn't start your walkthrough just now. Please try again in a minute.")
     store.append_event(str(invite["property_id"]), {
         "kind": "livekit_walkthrough",
         "direction": "in",

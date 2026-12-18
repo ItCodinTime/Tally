@@ -152,7 +152,8 @@ def test_walkthrough_http_exchange_starts_agent_and_rejects_replay(monkeypatch, 
     token = path.rsplit("/", 1)[-1]
     failed = client.post(f"/api/estates/walkthrough/{token}/join", json={})
     assert failed.status_code == 502
-    assert "worker unavailable" in failed.get_json()["error"]
+    assert "try again" in failed.get_json()["error"]
+    assert "worker unavailable" not in failed.get_json()["error"]  # operator detail stays in the log
     assert walkthrough_invites.inspect(token)["consumed_at"] is None
 
     joined = client.post(f"/api/estates/walkthrough/{token}/join", json={})

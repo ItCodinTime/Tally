@@ -130,7 +130,7 @@ export async function viewResidents() {
 }
 
 function addResidentForm(fail, clear) {
-  const name = el("input", { class: "input", placeholder: "Joey Tribbiani", autocomplete: "off", required: "" });
+  const name = el("input", { class: "input", placeholder: "Full name", autocomplete: "off", required: "" });
   const phone = el("input", { class: "input", placeholder: "+1 555 123 4567", autocomplete: "off", inputmode: "tel", required: "" });
   const mobilePlatform = el("select", { class: "input" },
     el("option", { value: "auto", text: "Auto · works on any phone" }),

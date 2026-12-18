@@ -29,7 +29,7 @@ export async function viewInspections() {
     return el("a", { class: "list-row", href: i.status === "ready" ? `#/p/${p.id}/report/${i.id}` : `#/p/${p.id}/inspections` },
       el("span", { class: "ico " + (i.status === "failed" ? "red" : i.status === "ready" ? ((t.pending_review) ? "amber" : "green") : "") }, icon(i.kind === "move_out" ? "doc" : "scan")),
       el("div", { class: "grow" }, el("div", { class: "t", text: `${KIND[i.kind] || i.kind} · ${p.name || "Unit"}` }),
-        el("div", { class: "s", text: [i.resident_name, `${i.media_count} files`, `${i.rooms} rooms`, i.kind === "move_out" && i.status === "ready" ? range(t.chargeable_low, t.chargeable_high) + " est." : ""].filter(Boolean).join(" · ") })),
+        el("div", { class: "s", text: [i.resident_name, `${i.media_count} file${i.media_count === 1 ? "" : "s"}`, `${i.rooms} room${i.rooms === 1 ? "" : "s"}`, i.kind === "move_out" && i.status === "ready" ? range(t.chargeable_low, t.chargeable_high) + " est." : ""].filter(Boolean).join(" · ") })),
       i.open_disputes ? el("span", { class: "tag red", text: `${i.open_disputes} disputed` }) : null,
       statusTag(i), el("span", { class: "when", text: ago(i.created_at) }));
   })) : filtered ? el("div", { class: "card none", text: "No inspections match these filters." })

@@ -18,9 +18,11 @@ export function openViewer(ctx, ids, startId, queue = false) {
   const find = (id) => (ctx.insp.findings || []).find((f) => f.id === id);
 
   function close() {
+    if (!root.isConnected) return;
     root.remove();
     document.body.classList.remove("no-scroll");
     document.removeEventListener("keydown", onKey, true);
+    removeEventListener("hashchange", close);
     ctx.afterRefresh = null;
     const card = document.getElementById("f-" + ids[idx]);
     if (card) { card.scrollIntoView({ block: "center" }); card.focus({ preventScroll: true }); }
@@ -59,6 +61,7 @@ export function openViewer(ctx, ids, startId, queue = false) {
     if (act) { e.preventDefault(); act(); }
   }
   document.addEventListener("keydown", onKey, true);
+  addEventListener("hashchange", close); // back button or a link closes the viewer with the page
   ctx.afterRefresh = () => render();
 
   function progress() {

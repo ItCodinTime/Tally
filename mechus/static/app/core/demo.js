@@ -52,7 +52,7 @@ function init() {
   const res = (id, name, phone, platform, pid, oid, bed, term) => ({ resident: { id, name, phone, mobile_platform: platform, property_id: pid }, occupancy: { id: oid, property_id: pid, resident_id: id, bed_label: bed, academic_term: term, status: "active" } });
   const people = [
     res("n_demo_1", "Penelope Reyes", "+15125550102", "apple", "p_demo", "o_demo_1", "Bed A", "2026–27"),
-    res("n_demo_2", "Joey Tribbiani", "+15125550103", "android", "p_demo", "o_demo_2", "Bed B", "2026–27"),
+    res("n_demo_2", "Jordan Ellis", "+15125550103", "android", "p_demo", "o_demo_2", "Bed B", "2026–27"),
     res("n_demo_3", "Ana Lima", "+15125550104", "auto", "p_demo2", "o_demo_3", "Bed A", "2026–27"),
     res("n_demo_4", "Marcus Chen", "+15125550105", "apple", "p_demo2", "o_demo_4", "Bed B", "2026–27"),
     res("n_demo_5", "Priya Shah", "+15125550106", "apple", "p_demo3", "o_demo_5", "Bed A", "2026–27"),
@@ -72,7 +72,7 @@ function init() {
   const events = [
     { id: "e1", kind: "message", direction: "out", actor: "Tally", text: "Hi! I'm Tally, the assistant for The Nine · 4B. I keep a shared log of this chat: repairs, photos, promises and dates.", ts: t0 - DAY * 6 },
     { id: "e2", kind: "message", direction: "in", role: "tenant", actor: "+15125550102", text: "The kitchen sink is leaking under the cabinet again", ts: t0 - DAY * 5, classification: { kind: "maintenance_request", urgent: true, summary: "Kitchen sink leaking under the cabinet" } },
-    { id: "e4", kind: "message", direction: "in", role: "landlord", actor: "+15125550101", text: "On it. Westside Plumbing will come by Thursday morning.", ts: t0 - DAY * 5 + 900, classification: { kind: "agreement", urgent: false, summary: "Plumber visit Thursday morning", due: "2026-12-10" } },
+    { id: "e4", kind: "message", direction: "in", role: "landlord", actor: "+15125550101", text: "On it. Westside Plumbing will come by Thursday morning.", ts: t0 - DAY * 5 + 900, classification: { kind: "agreement", urgent: false, summary: "Plumber visit Thursday morning", due: new Date((t0 + DAY * 2) * 1000).toISOString().slice(0, 10) } },
     { id: "e6", kind: "system", direction: "internal", actor: "Tally", text: "Move-out report ready: 6 findings, $350–$1,120 chargeable.", ts: t0 - 3600 },
     { id: "e7", kind: "walkthrough_invite_sms", direction: "out", actor: "Tally", text: "Texted private move-in walkthrough link", ts: t0 - DAY * 2 },
   ];

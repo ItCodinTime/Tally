@@ -666,3 +666,10 @@ def test_finalize_records_custodian_notes(client, monkeypatch):
     assert attestation["notes"] == "Walked the unit with the resident."
     status = client.get(f"/api/estates/inspections/{iid}").get_json()["inspection"]["evidence_record"]
     assert status["custodian_name"] == "Odie Laertes" and status["finalized_at"]
+
+
+def test_missing_resident_links_get_a_branded_404(client):
+    for path in ("/r/not-a-token", "/walkthrough/not-a-token"):
+        r = client.get(path)
+        assert r.status_code == 404 and r.mimetype == "text/html"
+        assert b"Tally" in r.data and b"<script" not in r.data

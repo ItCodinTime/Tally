@@ -26,6 +26,7 @@ def test_vercel_config_routes_static_dashboard_and_backend_bridge():
     assert rewrites["/checks/:path*"] == "/api/proxy?path=/checks/:path*"
     assert rewrites["/walkthrough/:path*"] == "/api/proxy?path=/walkthrough/:path*"
     assert "/webhooks/:path*" not in rewrites
+    assert {"source": "/welcome", "destination": "/dashboard", "permanent": False} in config["redirects"]
 
 
 def test_vercel_build_generates_deployable_site(tmp_path):
@@ -52,7 +53,6 @@ def test_vercel_build_generates_deployable_site(tmp_path):
         "dashboard.html",
         "properties.html",
         "meetings.html",
-        "welcome.html",
         "landing.html",
         "report.html",
         "favicon.ico",
@@ -70,6 +70,11 @@ def test_vercel_build_generates_deployable_site(tmp_path):
         "static/img/halftone-rental-interior-bg.png",
     ):
         assert (output / relative_path).is_file(), relative_path
+
+    # Stylesheets are cached as immutable, so pages must link them by content hash.
+    dashboard = (output / "dashboard.html").read_text(encoding="utf-8")
+    assert '/static/css/tally.css?v=' in dashboard and 'href="/static/css/tally.css"' not in dashboard
+    assert not (output / "welcome.html").exists()
 
     runtime = (output / "static/js/runtime-config.js").read_text(encoding="utf-8")
     assert '"apiOrigin":"https://api.mechus.example"' in runtime

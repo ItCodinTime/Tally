@@ -207,7 +207,9 @@ async function renderMessages(body, p, insps) {
 
 // ---------- timeline ----------
 async function renderTimeline(body, p) {
-  const ev = ((await api(`/api/estates/properties/${p.id}/timeline?limit=500`)).events || []).slice().reverse();
+  const ev = ((await api(`/api/estates/properties/${p.id}/timeline?limit=500`)).events || []).slice().sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const byPhone = Object.fromEntries((p.residents || []).filter((r) => r.phone).map((r) => [r.phone, r.name]));
+  const dueText = (iso) => { const d = new Date(iso + "T12:00:00"); return isNaN(d) ? iso : d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }); };
   let filter = "all";
   const F = [["all", "Everything"], ["maintenance_request", "Repairs"], ["agreement", "Agreements"], ["payment", "Payments"], ["evidence", "Evidence"], ["system", "Reports"]];
   const chipsWrap = el("div", { class: "filters" });
@@ -218,7 +220,7 @@ async function renderTimeline(body, p) {
     rc(list, ...(items.length ? items.map((e) => {
       const cls = e.classification || {};
       const tone = cls.urgent ? "red" : cls.kind === "maintenance_request" ? (e.resolved ? "green" : "amber") : cls.kind === "agreement" ? "blue" : e.kind === "system" ? "green" : "";
-      const who = e.direction === "out" || e.kind === "system" ? "Tally" : cap(e.role && e.role !== "guest" ? e.role : "") || e.actor;
+      const who = e.direction === "out" || e.kind === "system" ? "Tally" : e.role === "landlord" ? ((p.landlord || {}).name || "Manager") : e.role === "tenant" ? (byPhone[e.actor] || "Resident") : cap(e.role && e.role !== "guest" ? e.role : "") || e.actor;
       const resolveBtn = cls.kind === "maintenance_request" ? el("button", { class: "btn btn-sm " + (e.resolved ? "btn-secondary" : "btn-primary"), onclick: async () => {
         try { await api(`/api/estates/properties/${p.id}/events/${e.id}`, { method: "PATCH", body: { resolved: !e.resolved } }); e.resolved = !e.resolved; draw(); } catch (er) { toast(er.message, "err"); }
       } }, e.resolved ? "Reopen" : "Mark fixed") : null;
@@ -226,7 +228,7 @@ async function renderTimeline(body, p) {
       return el("div", { class: "tl-item " + tone }, el("div", { class: "when", text: `${d ? d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : ""} · ${who}` }),
         el("div", { class: "t", text: cls.summary || e.text || "Photo" }),
         el("div", { class: "row" }, MSGKIND[cls.kind] ? el("span", { class: "tag " + MSGKIND[cls.kind][1], text: MSGKIND[cls.kind][0] }) : null, cls.urgent ? el("span", { class: "tag red", text: "Urgent" }) : null,
-          cls.due ? el("span", { class: "tag blue" }, icon("clock", 12), "Due " + cls.due) : null, e.resolved ? el("span", { class: "tag green", text: "Fixed" }) : null, resolveBtn));
+          cls.due ? el("span", { class: "tag blue" }, icon("clock", 12), "Due " + dueText(cls.due)) : null, e.resolved ? el("span", { class: "tag green", text: "Fixed" }) : null, resolveBtn));
     }) : [el("div", { class: "muted", style: { padding: "20px 0" }, text: "Nothing logged here yet." })]));
   };
   draw();

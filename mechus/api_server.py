@@ -2240,10 +2240,8 @@ def meetings_dashboard():
 
 @app.route("/welcome", methods=["GET"])
 def welcome():
-    """First-visit intro for the built-in dashboard."""
-    resp = send_from_directory(_STATIC_DIR, "welcome.html")
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
+    """The old meeting-assistant intro is retired; old links land on the Tally dashboard."""
+    return redirect("/dashboard")
 
 
 @app.route("/callback", methods=["GET"])

@@ -1,4 +1,5 @@
-import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -36,11 +37,22 @@ for (const directory of ["app", "css", "js", "vendor", "img"]) {
 await Promise.all([
   cp(path.join(sourceRoot, "properties.html"), path.join(outputRoot, "dashboard.html")),
   cp(path.join(sourceRoot, "properties.html"), path.join(outputRoot, "properties.html")),
-  cp(path.join(sourceRoot, "welcome.html"), path.join(outputRoot, "welcome.html")),
   cp(path.join(sourceRoot, "landing.html"), path.join(outputRoot, "landing.html")),
   cp(path.join(sourceRoot, "report.html"), path.join(outputRoot, "report.html")),
   cp(path.join(sourceRoot, "favicon.ico"), path.join(outputRoot, "favicon.ico")),
 ]);
+
+// /static/css is cached for a year as immutable, so every page links its stylesheet with a content hash.
+for (const page of ["dashboard.html", "properties.html", "landing.html", "report.html"]) {
+  const file = path.join(outputRoot, page);
+  let html = await readFile(file, "utf8");
+  for (const [, href, name] of html.matchAll(/href="((?:\.\.)?\/static\/css\/([\w.-]+\.css))"/g)) {
+    const css = await readFile(path.join(sourceRoot, "css", name));
+    const version = createHash("sha256").update(css).digest("hex").slice(0, 10);
+    html = html.replaceAll(`href="${href}"`, `href="/static/css/${name}?v=${version}"`);
+  }
+  await writeFile(file, html, "utf8");
+}
 
 const runtimeConfig =
   `window.MECHUS_RUNTIME = Object.freeze(${JSON.stringify({ apiOrigin })});\n` +

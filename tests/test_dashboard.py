@@ -202,12 +202,11 @@ def test_every_dashboard_endpoint_exists():
     assert not missing, f"dashboard calls unknown endpoints: {missing}"
 
 
-def test_welcome_served_and_public(client, monkeypatch):
+def test_welcome_redirects_to_dashboard_and_is_public(client, monkeypatch):
     r = client.get("/welcome")
-    assert r.status_code == 200
-    assert b"<title>Welcome to Mechus</title>" in r.data
+    assert r.status_code == 302 and r.headers["Location"].endswith("/dashboard")
     monkeypatch.setattr(api, "_API_KEY", "secret")
-    assert client.get("/welcome").status_code == 200
+    assert client.get("/welcome").status_code == 302
 
 
 @pytest.mark.parametrize(

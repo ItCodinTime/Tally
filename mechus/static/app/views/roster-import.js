@@ -7,7 +7,7 @@ import { loadProps } from "../ui/common.js";
 import { setQuery } from "../ui/list.js";
 
 const COLUMNS = ["community", "building", "unit", "bed", "name", "phone", "email", "term", "start", "end", "platform"];
-const SAMPLE = "community,building,unit,bed,name,phone,term,start,end,platform\nThe Nine at Austin,Building A,4B,Bed A,Penelope Reyes,+15125550102,2026–27,2026-08-15,2027-07-31,apple\nThe Nine at Austin,Building A,4B,Bed B,Joey Tribbiani,+15125550103,2026–27,2026-08-15,2027-07-31,android\n";
+const SAMPLE = "community,building,unit,bed,name,phone,term,start,end,platform\nThe Nine at Austin,Building A,4B,Bed A,Penelope Reyes,+15125550102,2026–27,2026-08-15,2027-07-31,apple\nThe Nine at Austin,Building A,4B,Bed B,Jordan Ellis,+15125550103,2026–27,2026-08-15,2027-07-31,android\n";
 
 export function openRosterImport() {
   const dlg = $("dlgImport"), body = $("importBody"), foot = $("importFoot");
