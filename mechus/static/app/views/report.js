@@ -4,7 +4,7 @@ import { CAT, KIND, LANGS, ago, cap, mmss, range } from "../core/format.js";
 import { api, assetUrl, chertGuard, downloadProtected } from "../core/api.js";
 import { busy, copyText, toast } from "../core/toast.js";
 import { DEMO, S, apiUrl, rerender } from "../core/state.js";
-import { emptyState } from "../ui/common.js";
+import { emptyState, menu } from "../ui/common.js";
 import { bulkbar, checkbox, selection } from "../ui/list.js";
 
 export async function renderReport(body, p, insps, iid) {
@@ -14,7 +14,7 @@ export async function renderReport(body, p, insps, iid) {
   const picker = ready.length > 1 ? el("select", { class: "input", style: { width: "auto" }, "aria-label": "Choose report", onchange: (e) => (location.hash = `#/p/${p.id}/report/${e.target.value}`) },
     ready.map((i) => el("option", { value: i.id, selected: i.id === iid ? true : null, text: `${KIND[i.kind]} · ${new Date((i.processed_at || i.created_at) * 1000).toLocaleDateString()}` }))) : null;
   const shareUrl = location.origin + "/r/" + insp.share_token;
-  const groupBtn = p.chat_id ? el("button", { class: "btn btn-secondary" }, icon("chat"), "Send to group") : null;
+  const groupBtn = p.chat_id ? el("button", { class: "btn btn-primary" }, icon("chat"), "Send to group") : null;
   if (groupBtn) groupBtn.onclick = async () => { busy(groupBtn, true, "Sending…"); try { await api(`/api/estates/properties/${p.id}/report/${iid}/send`, { method: "POST" }); toast("Report link sent to the iMessage group"); } catch (e) { chertGuard(e) || toast(e.message, "err"); } finally { busy(groupBtn, false); } };
   const head = el("div");
   const filters = el("div", { class: "filters", style: { margin: 0 } });
@@ -41,10 +41,9 @@ export async function renderReport(body, p, insps, iid) {
     rc(head,
       el("div", { class: "r-head" }, el("div", { class: "grow" }, el("div", { class: "row" }, el("h2", { text: `${KIND[insp.kind]} report`, style: { fontSize: "20px" } }), picker),
         el("div", { class: "small muted", style: { marginTop: "4px" } }, insp.sample ? el("span", { class: "tag amber", style: { marginRight: "8px" }, text: "Sample report" }) : null, `Processed ${ago(insp.processed_at)} · ${insp.media.length} file${insp.media.length === 1 ? "" : "s"} · ${(insp.rooms || []).length} rooms`)),
-        el("div", { class: "row" },
-          el("button", { class: "btn btn-ghost", onclick: () => copyText(shareUrl, "Share link copied") }, icon("copy"), "Copy link"),
-          el("a", { class: "btn btn-ghost", href: DEMO ? "#" : "/r/" + insp.share_token, target: "_blank", rel: "noopener" }, icon("ext"), "Open"),
-          moreMenu(), groupBtn)),
+        el("div", { class: "row r-actions" },
+          el("button", { class: "btn btn-secondary", onclick: () => copyText(shareUrl, "Share link copied") }, icon("copy"), "Copy resident link"),
+          groupBtn, moreMenu())),
       el("div", { class: "r-tiles" },
         isOut ? tile("New issues", String(t.new_issues || 0)) : tile("Documented issues", String(by.defect || 0)),
         isOut ? tile("Est. chargeable", range(t.chargeable_low, t.chargeable_high)) : tile("Rooms", String((insp.rooms || []).length)),
@@ -56,17 +55,17 @@ export async function renderReport(body, p, insps, iid) {
       (insp.warnings || []).length ? el("div", { class: "warn-box" }, insp.warnings.map((w) => el("div", { text: "• " + w }))) : null);
   }
   function moreMenu() {
-    const rerun = el("button", { class: "btn btn-ghost", title: "Run the AI analysis again on the same footage" }, icon("refresh"), "Re-run");
-    rerun.onclick = async () => {
-      if (!confirm("Re-run the analysis on this footage? Your review decisions on this report will be replaced.")) return;
-      try { await api(`/api/estates/inspections/${iid}/process`, { method: "POST" }); toast("Re-running analysis"); location.hash = `#/p/${p.id}/inspections`; } catch (e) { toast(e.message, "err"); }
-    };
-    const del = el("button", { class: "btn btn-ghost", style: { color: "var(--red)" } }, "Delete");
-    del.onclick = async () => {
-      if (!confirm("Delete this report and its footage? This can't be undone.")) return;
-      try { await api(`/api/estates/inspections/${iid}`, { method: "DELETE" }); toast("Report deleted"); location.hash = `#/p/${p.id}/inspections`; } catch (e) { toast(e.message, "err"); }
-    };
-    return [rerun, del];
+    return menu([
+      { label: "Open resident view", ic: "ext", href: DEMO ? "#" : "/r/" + insp.share_token, target: "_blank" },
+      { label: "Re-run analysis", ic: "refresh", onclick: async () => {
+        if (!confirm("Re-run the analysis on this footage? Your review decisions on this report will be replaced.")) return;
+        try { await api(`/api/estates/inspections/${iid}/process`, { method: "POST" }); toast("Re-running analysis"); location.hash = `#/p/${p.id}/inspections`; } catch (e) { toast(e.message, "err"); }
+      } },
+      { label: "Delete report", ic: "trash", danger: true, onclick: async () => {
+        if (!confirm("Delete this report and its footage? This can't be undone.")) return;
+        try { await api(`/api/estates/inspections/${iid}`, { method: "DELETE" }); toast("Report deleted"); location.hash = `#/p/${p.id}/inspections`; } catch (e) { toast(e.message, "err"); }
+      } },
+    ], "More report actions");
   }
 
   function draw() {

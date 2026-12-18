@@ -80,8 +80,8 @@ export async function viewResidents() {
         el("td", { "data-label": "" }, el("div", { class: "row", style: { gap: "10px", flexWrap: "nowrap" } }, el("span", { class: "avatar t", text: initials(t.resident.name || "Resident") }),
           el("div", { style: { minWidth: 0 } }, el("div", { class: "nm", text: t.resident.name || "Unnamed resident" }), el("div", { class: "sub", text: t.resident.phone || "No phone number" })))),
         el("td", { "data-label": "Unit" }, el("a", { class: "nm", href: `#/p/${t.id}/residents`, text: t.unit || "Unit not assigned" }), el("div", { class: "sub", text: [o.bed_label, o.academic_term].filter(Boolean).join(" · ") })),
-        el("td", { "data-label": "Move-in" }, stateCell(t, "move_in")),
-        el("td", { "data-label": "Move-out" }, stateCell(t, "move_out")),
+        el("td", { class: "half", "data-label": "Move-in" }, stateCell(t, "move_in")),
+        el("td", { class: "half", "data-label": "Move-out" }, stateCell(t, "move_out")),
         el("td", { "data-label": "" }, el("div", { class: "acts" }, expand)));
       return open.has(id) ? [tr, el("tr", { class: "res-detail" }, el("td", { colspan: "6" }, residentDetail(t, fail, clear, reload)))] : [tr];
     }) : el("tr", null, el("td", { colspan: "6" }, el("div", { class: "none", text: FILTER_KEYS.some((k) => q.get(k)) || term ? "No residents match these filters." : "No residents yet." }))));
@@ -113,7 +113,7 @@ export async function viewResidents() {
   }
 
   const table = rows.length || FILTER_KEYS.some((k) => q.get(k))
-    ? el("div", { class: "card table-wrap" }, el("table", { class: "tbl" },
+    ? el("div", { class: "card table-wrap" }, el("table", { class: "tbl res-tbl" },
       el("thead", null, el("tr", null, el("th", { class: "sel" }, allBox), ["Resident", "Unit / bed", "Move-in", "Move-out", ""].map((h) => el("th", { text: h })))), tbody))
     : emptyState("users", "No residents yet", "Import your roster from a spreadsheet, or add residents one by one.",
       el("button", { class: "btn btn-primary", type: "button", onclick: () => openRosterImport() }, icon("table"), "Import roster"),

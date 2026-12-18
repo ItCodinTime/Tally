@@ -11,8 +11,20 @@ export async function viewSettings() {
   crumbs(["Settings"]);
   await loadStatus();
   const st = S.status || {};
-  const ok = (good, label, detail) => el("div", { class: "check" }, el("span", { class: "st " + (good ? "ok" : "no") }, icon(good ? "check" : "alert", 12)),
-    el("div", { class: "grow" }, el("div", { text: label }), detail ? el("div", { class: "small muted" }, detail) : null));
+  const ok = (good, label, detail, env) => el("div", { class: "check" }, el("span", { class: "st " + (good ? "ok" : "no") }, icon(good ? "check" : "alert", 12)),
+    el("div", { class: "grow" }, el("div", { class: "check-t" }, el("span", { text: label }), el("span", { class: "check-state " + (good ? "ok" : "no"), text: good ? "Connected" : "Needs setup" })),
+      detail ? el("div", { class: "small muted" }, detail) : null,
+      env && env.length ? el("div", { class: "env" }, env.map((k) => el("code", { text: k }))) : null));
+  const missing = st.facetime_missing || [];
+  const setup = [
+    ["FaceTime walkthrough calls", !missing.length], ["Text links (Twilio)", !!st.sms_configured], ["AI vision + reports", st.ai_mode === "live"],
+    ["Voice summaries", !!st.elevenlabs], ["iMessage (Chert)", !!st.connected && !!st.webhook_secret],
+  ];
+  const done = setup.filter(([, good]) => good).length;
+  const setupBar = el("div", { class: "card card-pad setup-bar" },
+    el("div", { class: "grow" }, el("h2", { text: done === setup.length ? "Everything is connected" : `Setup: ${done} of ${setup.length} connected` }),
+      el("div", { class: "small muted", text: done === setup.length ? "Calls, texts, reports and iMessage are all live." : "Tally works without these, but each one unlocks part of the walkthrough flow. Keys go in the server environment." })),
+    el("div", { class: "setup-steps", role: "img", "aria-label": `${done} of ${setup.length} integrations connected` }, setup.map(([name, good]) => el("span", { class: good ? "on" : "", title: `${name}: ${good ? "connected" : "needs setup"}` }))));
   const card = (title, ...kids) => el("div", { class: "card card-pad" }, el("h2", { text: title, style: { marginBottom: "8px" } }), ...kids);
 
   // ---- account ----
@@ -35,7 +47,7 @@ export async function viewSettings() {
   };
   const calls = card("Walkthrough calls",
     el("div", { class: "checks" },
-      (st.facetime_missing || []).length ? (st.facetime_missing || []).map((k) => ok(false, k)) : [ok(true, "FaceTime (Chert + LiveKit)", "Outbound calls need the Tally call agent running")],
+      ok(!missing.length, "FaceTime walkthrough calls", missing.length ? "Tally calls residents on FaceTime through Chert and LiveKit. Add these to the server environment:" : "Outbound calls need the Tally call agent running", missing),
       ok(!!st.sms_configured, st.sms_configured ? "Text links for Android and any phone (Twilio)" : "Text links need Twilio credentials",
         st.sms_configured ? "Secure walkthrough links can be texted to Android or iPhone" : "Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and a sender number or Messaging Service SID"),
       ok(st.ai_mode === "live", "Vision + reports (OpenAI)", st.ai_mode === "live" ? "Live" : "Add an OpenAI key and disable offline demo mode"),
@@ -61,7 +73,7 @@ export async function viewSettings() {
 
   const staffCard = me && me.role === "admin" ? el("div", { class: "card", style: { marginTop: "20px" } }) : null;
   const outboxCard = el("div", { class: "card", style: { marginTop: "20px" } });
-  rc($("view"), pageIntro("Settings"),
+  rc($("view"), pageIntro("Settings"), setupBar,
     el("div", { class: "two", style: { marginTop: 0 } }, el("div", { class: "stack" }, account, calls), el("div", { class: "stack" }, chert)),
     staffCard, outboxCard, advanced);
   if (staffCard) loadStaff(staffCard);

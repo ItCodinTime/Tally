@@ -60,3 +60,23 @@ export async function loadStatus() { try { S.status = await api("/api/estates/st
 export async function loadProps() { try { S.props = (await api("/api/estates/properties")).properties || []; } catch { S.props = []; } }
 
 export const unitLine = (p) => [p.community, p.building, p.unit && "Unit " + p.unit].filter(Boolean).join(" · ") || p.address || "";
+
+// Overflow menu: a "…" button with secondary actions. items: { label, ic, onclick?, href?, danger? }.
+export function menu(items, label = "More actions") {
+  const box = el("details", { class: "menu" });
+  const close = () => { box.open = false; };
+  box.append(el("summary", { class: "btn btn-secondary btn-icon", "aria-label": label, title: label }, icon("more", 16)),
+    el("div", { class: "menu-pop", role: "menu" }, items.filter(Boolean).map((it) => {
+      const node = el(it.href ? "a" : "button", { class: "menu-item" + (it.danger ? " danger" : ""), role: "menuitem", type: it.href ? null : "button",
+        href: it.href || null, target: it.target || null, rel: it.target ? "noopener" : null }, it.ic ? icon(it.ic, 15) : null, it.label);
+      node.addEventListener("click", (e) => { close(); if (it.onclick) { e.preventDefault(); it.onclick(e); } });
+      return node;
+    })));
+  const outside = (e) => { if (!box.contains(e.target)) close(); };
+  const esc = (e) => { if (e.key === "Escape") { close(); box.querySelector("summary").focus(); } };
+  box.addEventListener("toggle", () => {
+    if (box.open) { document.addEventListener("pointerdown", outside); document.addEventListener("keydown", esc); }
+    else { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", esc); }
+  });
+  return box;
+}

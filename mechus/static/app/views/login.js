@@ -40,7 +40,14 @@ export function showLogin(onDone) {
     catch (ex) { toast(ex.status === 401 ? "That API key was not accepted" : ex.message, "err"); busy(keyBtn, false); }
   };
   function done() { showing = false; root.hidden = true; $("shell").hidden = false; rc(root); onDone(); }
-  rc(root, el("div", { class: "login-wrap" }, el("div", { class: "card login" },
+  const point = (ic, title, text) => el("li", null, el("span", { class: "li-ic" }, icon(ic, 15)), el("div", null, el("b", { text: title }), el("span", { text })));
+  const aside = el("aside", { class: "login-aside", "aria-hidden": "true" },
+    el("h2", { text: "Every bed on the record." }),
+    el("ul", null,
+      point("bed", "Per-bed baselines", "Residents walk their room on a FaceTime call or a private link."),
+      point("scan", "Only what's new", "Move-out is compared to move-in, so wear and pre-existing damage aren't charged."),
+      point("shield", "Nothing sends itself", "Staff review every item before a statement reaches a resident.")));
+  rc(root, el("div", { class: "login-wrap" }, aside, el("div", { class: "card login" },
     el("img", { src: "/static/img/tally-logo.svg", alt: "Tally" }),
     el("h1", { text: "Sign in" }),
     el("p", { class: "muted", style: { margin: 0 }, text: "Move-in and move-out records for your team." }),

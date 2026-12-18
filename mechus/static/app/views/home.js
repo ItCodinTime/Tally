@@ -17,14 +17,22 @@ export async function viewHome() {
   S.counts = { home: queueCount || "", residents: walks.length || "", reports: review.length || "" };
   renderNav();
 
-  const stat = (label, value, sub, href, extra) => el("a", { class: "stat", href }, el("div", { class: "stat-label", text: label }), el("div", { class: "stat-value num" }, value), extra || null, el("div", { class: "stat-sub" }, el("span", { text: sub })));
-  const beds = k.beds_total || 0, recorded = k.beds_recorded || 0;
+  // Stat tiles: label, value, one line of context. Status shows as an icon + words, never colour alone.
+  const stat = ({ label, ic, value, sub, href, extra, flag }) => el("a", { class: "stat", href },
+    el("div", { class: "stat-top" }, el("span", { class: "stat-ic" }, icon(ic, 15)), el("span", { class: "stat-label", text: label }),
+      flag ? el("span", { class: "tag amber stat-flag", title: flag }, icon("alert", 11), el("span", { class: "flag-t", text: flag })) : null),
+    el("div", { class: "stat-value" }, value), extra || null, el("div", { class: "stat-sub" }, el("span", { text: sub })));
+  const beds = k.beds_total || 0, recorded = k.beds_recorded || 0, toReview = k.items_to_review || 0;
+  const pct = beds ? Math.round((recorded / beds) * 100) : 0;
   const stats = el("div", { class: "stats" },
-    stat("Beds recorded", [String(recorded), el("small", { text: ` / ${beds}` })], beds ? `${Math.round((recorded / beds) * 100)}% have a move-in baseline` : "Add residents to get started", "#/residents?move_in=not_started",
-      el("div", { class: "meter", role: "img", "aria-label": `${recorded} of ${beds} beds recorded` }, el("i", { style: { width: (beds ? (recorded / beds) * 100 : 0) + "%" } }))),
-    stat("Items to review", String(k.items_to_review || 0), `${review.length} report${review.length === 1 ? "" : "s"} · ${disputes.length} dispute${disputes.length === 1 ? "" : "s"}`, "#/inspections?review=pending"),
-    stat("Reminders sent", String(k.reminders_sent || 0), "walkthrough links, last 30 days", "#/residents"),
-    stat("Est. chargeable", "$" + compact(k.chargeable_high || 0), k.chargeable_low ? range(k.chargeable_low, k.chargeable_high) + " across move-outs" : "across move-out reports", "#/inspections?kind=move_out"));
+    stat({ label: "Beds on record", ic: "bed", value: [String(recorded), el("small", { text: ` of ${beds}` })],
+      sub: beds ? `${pct}% have a move-in baseline` : "Import a roster to get started", href: "#/residents?move_in=not_started",
+      extra: el("div", { class: "meter", role: "img", "aria-label": `${recorded} of ${beds} beds have a move-in baseline` }, el("i", { style: { width: pct + "%" } })) }),
+    stat({ label: "To review", ic: "doc", value: String(toReview), flag: toReview ? "Needs you" : "",
+      sub: toReview ? `${review.length} report${review.length === 1 ? "" : "s"} · ${disputes.length} dispute${disputes.length === 1 ? "" : "s"}` : "Nothing waiting", href: "#/inspections?review=pending" }),
+    stat({ label: "Reminders sent", ic: "send", value: String(k.reminders_sent || 0), sub: "walkthrough links, last 30 days", href: "#/residents" }),
+    stat({ label: "Est. chargeable", ic: "dollar", value: "$" + compact(k.chargeable_high || 0),
+      sub: k.chargeable_low ? range(k.chargeable_low, k.chargeable_high) + " across move-outs" : "from move-out reports", href: "#/inspections?kind=move_out" }));
 
   // ---- the review queue ----
   const group = (title, ic, rows, more) => rows.length ? el("div", { class: "queue-group" },
@@ -60,6 +68,14 @@ export async function viewHome() {
     return b;
   };
 
+  function due(w) {
+    if (!w.due) return "";
+    const days = Math.round((new Date(w.due + "T12:00:00") - Date.now()) / 86400000);
+    const when = new Date(w.due + "T12:00:00").toLocaleDateString([], { month: "short", day: "numeric" });
+    const what = w.mode === "move_out" ? "lease ends" : "moves in";
+    return days < 0 ? `${what === "lease ends" ? "lease ended" : "moved in"} ${when}` : days === 0 ? `${what} today` : `${what} ${when}`;
+  }
+
   const queue = el("section", { class: "ov-card" },
     el("div", { class: "ov-head" }, el("h2", { text: "Needs your attention" }), el("span", { class: "meta", text: String(queueCount) })),
     queueCount ? [
@@ -69,7 +85,8 @@ export async function viewHome() {
       group("Resident disputes", "flag", disputes.map((x) => row("red", "flag", `${x.respondent_name || "A resident"} disputed: ${x.description || "a finding"}`,
         [x.property, x.identity_status === "verified_imessage" ? "verified by iMessage" : "", x.note ? "“" + x.note + "”" : ""].filter(Boolean).join(" · "), x.ts, `#/p/${x.property_id}/report/${x.inspection_id}`))),
       group("Walkthroughs not done", "clock", walks.map((w) => row(w.state === "no_answer" ? "red" : "", "bed",
-        `${w.resident_name}: ${KIND[w.mode].toLowerCase()} ${(WALK[w.state] || [w.state])[0].toLowerCase()}`, w.unit, w.ts, null, remind(w),
+        `${w.resident_name}: ${KIND[w.mode].toLowerCase()} ${(WALK[w.state] || [w.state])[0].toLowerCase()}`,
+        [w.unit, due(w), w.reminders ? `${w.reminders} reminder${w.reminders === 1 ? "" : "s"} sent` : ""].filter(Boolean).join(" · "), w.ts, null, remind(w),
         el("a", { class: "btn btn-ghost btn-sm", href: `#/p/${w.property_id}/residents` }, "Open"))), "#/residents?move_in=not_started"),
       group("Failed", "alert", failed.map((f) => row("red", "alert", f.text, f.property, f.ts, null, retry(f), el("a", { class: "btn btn-ghost btn-sm", href: `#/p/${f.property_id}` }, "Open")))),
     ] : el("div", { class: "all-clear" }, el("span", { class: "ic" }, icon("check", 20)),
@@ -91,22 +108,45 @@ export async function viewHome() {
     }) : el("div", { class: "empty", style: { padding: "36px 20px" } }, el("strong", { text: "No units yet" }), el("span", { text: "Import your roster, add a unit, or load the sample to see a finished report." }),
       el("div", { class: "row" }, el("a", { class: "btn btn-primary", href: "#/residents?import=1" }, icon("table"), "Import roster"), el("button", { class: "btn btn-secondary", onclick: () => openUnitDialog() }, icon("plus"), "Add unit"), sampleBtn())));
 
-  // ---- activity ----
+  // ---- activity: one series (messages and updates per day), current day in the accent ----
   let n = store.get("ovRange", "7") === "30" ? 30 : 7;
   const chartWrap = el("div");
   const seg = el("div", { class: "seg", role: "group", "aria-label": "Range", style: { marginLeft: "auto" } });
+  const niceMax = (v) => { if (v <= 4) return 4; const p = 10 ** Math.floor(Math.log10(v)); return [1, 2, 2.5, 5, 10].map((m) => m * p).find((m) => m >= v); };
   function drawChart() {
     rc(seg, [7, 30].map((v) => el("button", { type: "button", "aria-pressed": String(n === v), onclick: () => { n = v; store.set("ovRange", String(v)); drawChart(); } }, v + "d")));
     const days = (d.activity || []).slice(0, n).reverse();
-    const vals = days.map((x) => (x.events || 0) + (x.findings || 0));
-    const max = Math.max(1, ...vals);
     const dateOf = (x) => new Date(Date.now() - x.day_offset * 86400000);
+    const fmt = (x) => dateOf(x).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    const vals = days.map((x) => x.events || 0);
+    const top = niceMax(Math.max(1, ...vals));
+    const total = vals.reduce((a, v) => a + v, 0), findings = days.reduce((a, x) => a + (x.findings || 0), 0);
+    const tip = el("div", { class: "chart-tip", role: "status", "aria-live": "polite" });
+    const show = (i, col) => {
+      rc(tip, el("b", { text: String(vals[i]) }), el("span", { text: `${vals[i] === 1 ? "message or update" : "messages & updates"} · ${fmt(days[i])}` }));
+      tip.style.left = col.offsetLeft + col.offsetWidth / 2 + "px"; tip.classList.add("on");
+    };
+    const hide = () => tip.classList.remove("on");
+    const plot = el("div", { class: "chart-plot" + (n > 7 ? " dense" : "") },
+      el("div", { class: "grid-line", style: { bottom: "100%" } }, el("span", { text: String(top) })),
+      el("div", { class: "grid-line", style: { bottom: "50%" } }, el("span", { text: String(top / 2) })),
+      el("div", { class: "grid-line base" }, el("span", { text: "0" })),
+      days.map((x, i) => {
+        const col = el("div", { class: "col" + (x.day_offset === 0 ? " today" : ""), tabindex: "0", "aria-label": `${fmt(x)}: ${vals[i]} messages and updates` },
+          el("div", { class: "bar3", style: { height: vals[i] ? Math.max(2, (vals[i] / top) * 100) + "%" : "0" } }));
+        col.onpointerenter = () => show(i, col); col.onfocus = () => show(i, col);
+        col.onpointerleave = hide; col.onblur = hide;
+        return col;
+      }), tip);
     rc(chartWrap,
-      el("div", { class: "chart-sum" }, el("div", null, el("b", { class: "num", text: String(days.reduce((a, x) => a + (x.events || 0), 0)) }), "messages & updates"), el("div", null, el("b", { class: "num", text: String(days.reduce((a, x) => a + (x.findings || 0), 0)) }), "findings in new reports")),
-      el("div", { class: "chart2", style: { gap: n > 7 ? "3px" : "" } }, days.map((x, i) => el("div", { class: "col" + (x.day_offset === 0 ? " today" : "") },
-        el("span", { class: "tip", text: `${dateOf(x).toLocaleDateString([], { month: "short", day: "numeric" })} · ${vals[i]}` }),
-        el("div", { class: "bar2", style: { height: (vals[i] / max) * 100 + "%" } })))),
-      el("div", { class: "chart-x" }, days.map((x, i) => el("span", { text: n === 7 ? dateOf(x).toLocaleDateString([], { weekday: "short" }) : (i % 5 === 0 ? dateOf(x).toLocaleDateString([], { month: "numeric", day: "numeric" }) : "") }))));
+      el("div", { class: "chart-sum" },
+        el("div", null, el("b", { text: String(total) }), "messages & updates"),
+        el("div", null, el("b", { text: String(findings) }), "findings in new reports")),
+      plot,
+      el("div", { class: "chart-x" + (n > 7 ? " dense" : "") }, days.map((x, i) => el("span", { text: n === 7 ? dateOf(x).toLocaleDateString([], { weekday: "short" }) : (i % 5 === 4 || i === days.length - 1 ? dateOf(x).toLocaleDateString([], { month: "numeric", day: "numeric" }) : "") }))),
+      el("table", { class: "sr-only" }, el("caption", { text: `Messages and updates per day, last ${n} days` }),
+        el("thead", null, el("tr", null, el("th", { text: "Day" }), el("th", { text: "Messages and updates" }))),
+        el("tbody", null, days.map((x, i) => el("tr", null, el("td", { text: fmt(x) }), el("td", { text: String(vals[i]) }))))));
   }
   drawChart();
   const activity = el("section", { class: "ov-card" }, el("div", { class: "ov-head" }, el("h2", { text: "Activity" }), seg), chartWrap);
